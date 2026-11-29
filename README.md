@@ -253,6 +253,10 @@ A new cache has no hubs and no clients until others know about it.
   - **Give the cache time first.** Let it run for a few weeks, with
     `prod-smoke` green, before asking.
 
+  The [`Prev-I/Shareaza`](https://github.com/Prev-I/Shareaza) fork keeps a
+  default list of its own, built from caches it has tested. To propose a
+  cache for it, open an issue in that repository.
+
 ## Development
 
 Every tool is pinned in `mise.toml`, including one dated nightly that is used
