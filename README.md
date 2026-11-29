@@ -273,6 +273,10 @@ scripts/fuzz.sh 60                   # fuzz each parser for 60 s (cargo fuzz, ni
 - one log line per request;
 - migrations are frozen from v0.1.0 on.
 
+## Security
+
+To report a security problem, see [SECURITY.md](SECURITY.md).
+
 ## Licence
 
 MIT. See `LICENSE`.
