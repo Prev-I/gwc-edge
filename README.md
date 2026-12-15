@@ -8,8 +8,9 @@ A GWebCache is a small HTTP service that bootstraps peer-to-peer clients:
 - clients ask it for recent hubs and for other caches.
 
 The compatibility target is Shareaza 2.7.x, which runs on almost every G2 hub
-today. The G2 network has about 35 hubs, and of the 14 caches in Shareaza's
-default list, only one still answers.
+today. When this project started, in October 2026, the G2 network had about 35
+hubs, and of the 14 caches in Shareaza 2.7.10.6's default list only one still
+answered.
 
 What it does:
 - **Answers Shareaza's four request shapes** byte for byte, as its parser
@@ -239,9 +240,11 @@ A new cache has no hubs and no clients until others know about it.
     `scripts/seed.sh`;
   - testing it with a real Shareaza, as a leaf and as a hub;
   - a week of observation.
-- **Shareaza's default list.** Open a pull request against
-  [`ansani/Shareaza`](https://github.com/ansani/Shareaza) adding one line to
-  `Data/DefaultServices.dat`, in its Gnutella2 block:
+- **A Shareaza default list.** The
+  [`Prev-I/Shareaza`](https://github.com/Prev-I/Shareaza) fork keeps a default
+  list of its own, `Data/DefaultServices.dat`, built from caches it has
+  tested. To propose a cache for it, open an issue in that repository. An
+  entry is one line in the file's Gnutella2 block:
 
   ```
   2 http://gwc.example.org/
@@ -253,9 +256,8 @@ A new cache has no hubs and no clients until others know about it.
   - **Give the cache time first.** Let it run for a few weeks, with
     `prod-smoke` green, before asking.
 
-  The [`Prev-I/Shareaza`](https://github.com/Prev-I/Shareaza) fork keeps a
-  default list of its own, built from caches it has tested. To propose a
-  cache for it, open an issue in that repository.
+  The production instance has been on that list since the fork's 2.7.11.2
+  release.
 
 ## Development
 

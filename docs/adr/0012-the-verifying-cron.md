@@ -4,8 +4,11 @@
 (the hub cap counts live rows only) and ADR-0011 (a `dead` hub is not
 requeued as `unverified` by its own update, and a requeue never resets
 `failures`). Settles the two questions ADR-0011 left open. Amended by
-ADR-0021 (2026-11-28): the cron may advertise this cache to one verified
-cache a run, with free ledger units only.
+ADR-0016 (the `new` queue class also holds seeded hubs), ADR-0019 (what a
+leaked socket is), ADR-0022 (a cache deleted after failed pings is remembered
+for 48 h) and ADR-0023 (the cache ping carries a urlfile get). Amended by
+ADR-0021 (2026-11-28): the cron may advertise this cache to one verified cache
+a run, with free ledger units only.
 
 ## Context
 Since ADR-0011, a hub is listed only after a successful G2 handshake, and

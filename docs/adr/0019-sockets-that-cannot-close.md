@@ -2,7 +2,8 @@
 
 **Status:** accepted, 2026-10-25, after stage 1 of the field test. Amends
 ADR-0012 (what a leaked socket is) and the field test plan's criterion for
-`leaked_sockets`.
+`leaked_sockets`. Amended by ADR-0020 (2026-10-26): a leaked socket's slot
+comes back when its close completes.
 
 ## Context
 ADR-0012 bounds every socket close at 1 second (`CLOSE_TIMEOUT_MS`). A close

@@ -204,7 +204,10 @@ two failures delete the cache from the client.
   just no hubs. Nothing to do but wait for 00:00 UTC; then find what used the
   budget (`d1_ms`, request volume by `kind`).
 
-**Cron over its CPU budget or failing.** The Free plan gives the cron 10 ms of CPU.
+**Cron failing or cut short.** The Free plan's limit is 10 ms of CPU per
+Cron Trigger, but a `cpuTime` above it is not a symptom by itself: the
+production cron shows about 20 to 110 ms on the dashboard and no run was cut
+short (ADR-0026). A run that ends `exceededCpu` is.
 - Symptom: `/healthz` `cron: stalled` or `never_run`; `cron_failed` lines;
   gets logging `snapshot: live` (the read path rebuilt the snapshot itself).
 - Effect: hostfiles still work, from the live fallback, at more D1 reads.
