@@ -27,6 +27,7 @@ pub struct Config {
     /// `ADVERTISE=on` (ADR-0021): the cron may advertise this cache to
     /// verified caches. Off unless the value is exactly `on`.
     pub advertise: bool,
+    pub g1: bool,
     /// `TEST_DIAL`, integration tests only (ADR-0012): where the cron dials
     /// instead of each hub IP or cache host. Loopback only; when set, a
     /// target it does not map is not dialled at all.
@@ -104,6 +105,7 @@ impl Config {
                 |v| parse_denylist(&v),
             ),
             trace: var("GWC_TRACE").is_some_and(|v| v.trim() == "1"),
+            g1: var("G1").is_some_and(|v| v.trim() == "on"),
             advertise: var("ADVERTISE").is_some_and(|v| v.trim() == "on"),
             test_dial: var("TEST_DIAL")
                 .filter(|v| !v.trim().is_empty())

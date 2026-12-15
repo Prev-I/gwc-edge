@@ -2,10 +2,10 @@
 //! `OK` (ADR-0002); this module decides, part by part, what is written.
 //!
 //! - `ip=`: stored only from the hub's own address (`CF-Connecting-IP` equal
-//!   to the claimed IP, ADR-0006), only for Gnutella2, only if public with a
+//!   to the claimed IP, ADR-0006), only if public with a
 //!   port of 1024 or more. It is stored `unverified` and served only after
 //!   the cron's first successful handshake (ADR-0011): the address proves the
-//!   IP, only a handshake proves a G2 hub listens on the port. The update
+//!   IP, only a handshake proves a hub listens on the port. The update
 //!   path creates or demotes rows; only the cron promotes them.
 //! - `url=`: a third cache, stored as `pending` until the cron has pinged it.
 //! - Writes are bounded by caps read from the `counts` table, and any row
@@ -16,7 +16,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 
 use crate::addr::{self, AddrError};
 use crate::cache_url::{self, CacheUrl, UrlError};
-use crate::query::{Net, Query};
+use crate::query::Query;
 use crate::verify::dead_cache_floor;
 
 /// A hub refreshing sooner than this after its last refresh writes nothing.
@@ -32,6 +32,11 @@ pub const MAX_UNVERIFIED: u64 = 150;
 
 /// Most cache rows kept.
 pub const MAX_CACHES: u64 = 50;
+
+pub const G1_HOSTS: u64 = 32;
+pub const G1_PENDING: u64 = 8;
+pub const G1_DEAD: u64 = 8;
+pub const G1_CACHES: u64 = 8;
 
 /// Most cache URLs kept per host.
 pub const MAX_PER_DOMAIN: usize = 3;
@@ -151,7 +156,7 @@ pub fn ip_claim(q: &Query, source: &str, now: u64) -> Option<Result<HubClaim, Ip
 }
 
 fn claim_hub(q: &Query, raw: &str, source: &str, now: u64) -> Result<HubClaim, IpDecline> {
-    if q.net != Net::Gnutella2 {
+    if !q.net.served() {
         return Err(IpDecline::NotGnutella2);
     }
     let hub = addr::parse_hub(raw).map_err(|e| match e {
@@ -179,7 +184,7 @@ fn claim_hub(q: &Query, raw: &str, source: &str, now: u64) -> Result<HubClaim, I
 #[must_use]
 pub fn url_claim(q: &Query, canonical: &CacheUrl) -> Option<Result<CacheUrl, UrlDecline>> {
     let raw = q.url.as_deref()?;
-    if q.net != Net::Gnutella2 {
+    if !q.net.served() {
         return Some(Err(UrlDecline::NotGnutella2));
     }
     Some(match cache_url::normalize(raw) {

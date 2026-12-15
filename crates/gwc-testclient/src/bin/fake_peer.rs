@@ -42,7 +42,7 @@ fn main() {
         .and_then(|p| p.parse().ok())
         .expect("usage: fake_peer <base-port>");
     let behaviours: [(u16, Behaviour); 15] = [
-        (0, |_| hub_ok()),
+        (0, hub_ok),
         (1, |_| hub_full()),
         (2, |_| leaf()),
         (3, cachechu_like),
@@ -95,7 +95,10 @@ fn answer(mut stream: TcpStream, reply: Behaviour, linger: bool) {
     }
 }
 
-fn hub_ok() -> Vec<u8> {
+fn hub_ok(request: &[u8]) -> Vec<u8> {
+    if String::from_utf8_lossy(request).contains("Accept: application/x-gnutella-packets\r\n") {
+        return b"GNUTELLA/0.6 200 OK\r\nX-Ultrapeer: True\r\n\r\n".to_vec();
+    }
     b"GNUTELLA/0.6 200 OK\r\n\
       User-Agent: Shareaza 2.7.10.6\r\n\
       Accept: application/x-gnutella2\r\n\
@@ -211,6 +214,9 @@ fn leaf() -> Vec<u8> {
 fn cachechu_like(request: &[u8]) -> Vec<u8> {
     let line = String::from_utf8_lossy(request);
     let line = line.lines().next().unwrap_or_default();
+    if line.contains("ping=1&net=gnutella&") {
+        return b"HTTP/1.0 200 OK\r\n\r\ni|pong|fake-cache 1.0|gnutella\r\n".to_vec();
+    }
     if line.contains("get=1") || line.contains("update=1") {
         cache()
     } else {

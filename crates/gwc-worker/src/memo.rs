@@ -34,12 +34,17 @@ struct Entry {
 
 thread_local! {
     static HOSTFILE: RefCell<Option<Entry>> = const { RefCell::new(None) };
+    static CLASSIC: RefCell<Option<Entry>> = const { RefCell::new(None) };
     static HEALTH: RefCell<HealthCounters> = RefCell::new(HealthCounters::default());
 }
 
+fn slot(g1: bool) -> &'static std::thread::LocalKey<RefCell<Option<Entry>>> {
+    if g1 { &CLASSIC } else { &HOSTFILE }
+}
+
 /// The remembered snapshot while fresh, and whether it is a degraded copy.
-pub fn hostfile(now: u64) -> Option<(Rc<Snapshot>, bool)> {
-    HOSTFILE.with(|s| {
+pub fn hostfile(g1: bool, now: u64) -> Option<(Rc<Snapshot>, bool)> {
+    slot(g1).with(|s| {
         s.borrow()
             .as_ref()
             .filter(|e| now.saturating_sub(e.fetched_at) < e.ttl)
@@ -48,14 +53,14 @@ pub fn hostfile(now: u64) -> Option<(Rc<Snapshot>, bool)> {
 }
 
 /// The last snapshot remembered, however old.
-pub fn last_hostfile() -> Option<Rc<Snapshot>> {
-    HOSTFILE.with(|s| s.borrow().as_ref().map(|e| Rc::clone(&e.value)))
+pub fn last_hostfile(g1: bool) -> Option<Rc<Snapshot>> {
+    slot(g1).with(|s| s.borrow().as_ref().map(|e| Rc::clone(&e.value)))
 }
 
 /// Mark the current copy fresh for a few seconds before refreshing, so
 /// requests arriving meanwhile serve it instead of refreshing too.
-pub fn lease_hostfile(now: u64) {
-    HOSTFILE.with(|s| {
+pub fn lease_hostfile(g1: bool, now: u64) {
+    slot(g1).with(|s| {
         if let Some(e) = s.borrow_mut().as_mut() {
             e.fetched_at = now;
             e.ttl = LEASE;
@@ -63,8 +68,14 @@ pub fn lease_hostfile(now: u64) {
     });
 }
 
-pub fn set_hostfile(now: u64, ttl: u64, degraded: bool, value: Rc<Snapshot>) -> Rc<Snapshot> {
-    HOSTFILE.with(|s| {
+pub fn set_hostfile(
+    g1: bool,
+    now: u64,
+    ttl: u64,
+    degraded: bool,
+    value: Rc<Snapshot>,
+) -> Rc<Snapshot> {
+    slot(g1).with(|s| {
         *s.borrow_mut() = Some(Entry {
             fetched_at: now,
             ttl,
