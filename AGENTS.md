@@ -136,6 +136,20 @@ every push to `main`, and when started by hand (ADR-0025).
   `test:`. Keep commits atomic.
 - Integration follows `.repository-policy.yaml`: work goes on a branch and
   reaches `main` through a pull request.
+- **Parallel work uses git worktrees.** A session or task that runs beside
+  another works in a worktree of its own, `.worktrees/<task>` (git-ignored), on
+  its own branch:
+  `git fetch origin && git worktree add --no-track -b <branch> .worktrees/<task> origin/main`.
+  Never commit in another session's worktree, and never switch the branch of
+  the main checkout while someone else is working in it. Each worktree has its
+  own `target/` and `.wrangler/`, so builds and local D1 state do not collide.
+  Local ports do. When two sessions run the scripts at once, set `SMOKE_PORT`,
+  and set `GWC_PORT` at least 30 away from the other session's:
+  `scripts/integration.sh` also uses `GWC_PORT + 1` and 16 ports from
+  `GWC_FAKE_PORT` (default `GWC_PORT + 10`). mise also reads the main
+  checkout's `mise.toml` above a worktree; the worktree's own file wins where
+  both name a tool. Remove the worktree and its branch when the pull request
+  is merged.
 - `AGENTS.md` is the only place agent guidance is written; `CLAUDE.md` stays a
   one-line `@AGENTS.md` import.
 - No secrets, tokens, API keys or connection strings in any committed file.
