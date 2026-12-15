@@ -1,5 +1,7 @@
-//! A GWebCache client that sends exactly what Shareaza 2.7.10.6 sends, for
-//! integration tests against `wrangler dev`.
+//! A GWebCache client that sends requests in the shape of Shareaza 2.7.10.6's,
+//! for integration tests against `wrangler dev`. Its client code and
+//! User-Agent are 2.7.10.2's with the newer version number, a pairing no
+//! shipped build sends (`docs/protocol.md`).
 //!
 //! The query strings are Shareaza's (`DiscoveryServices.cpp:1413-1434` for
 //! gets, `:1824-1870` for updates, at ansani/Shareaza@f24b0ce); only the

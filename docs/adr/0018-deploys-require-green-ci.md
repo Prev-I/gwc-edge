@@ -1,7 +1,8 @@
 # ADR-0018: Every deploy requires green CI on the exact commit
 
 **Status:** accepted, 2026-10-24, after an external engineering review.
-Amends ADR-0015 (the deploy workflow's gate).
+Amends ADR-0015 (the deploy workflow's gate). Amended by ADR-0025
+(2026-11-14): a CI run started by hand on `main` counts too.
 
 ## Context
 `deploy.yml` deploys in two ways:

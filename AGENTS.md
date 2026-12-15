@@ -13,7 +13,9 @@ with a citation into Shareaza's `DiscoveryServices.cpp`.
 ```
 crates/gwc-core/    pure protocol logic, no `worker` dependency, >= 90% line coverage
 crates/gwc-worker/  thin Workers adapter: routing, D1, cron (cdylib, wasm32)
-crates/gwc-testclient/  native client that speaks exactly as Shareaza 2.7.10.6;
+crates/gwc-testclient/  native client that sends requests in Shareaza 2.7.10.6's shape
+                    (its G2 gets carry `RAZA2.7.10.6`, a code no shipped build sends:
+                    docs/protocol.md);
                     its tests/ run against wrangler dev (scripts/integration.sh);
                     src/bin/fake_peer.rs answers the cron's handshakes and pings
 migrations/         D1 migrations, applied in order by wrangler
