@@ -15,8 +15,8 @@ repository = "https://github.com/Prev-I/gwc-edge"
 gwc-core = { path = "crates/gwc-core" }
 form_urlencoded = "=1.2.3"
 worker = { version = "=0.8.7", features = ["d1"] }
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
 console_error_panic_hook = "=0.1.7"
 # Already in the tree through `worker`: its Socket implements tokio's
 # AsyncRead/AsyncWrite, and the cron runs handshakes concurrently.
