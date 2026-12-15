@@ -9,3 +9,5 @@ Thumbs.db
 /wrangler.deploy.json
 /.seed-wrangler-*.json
 /seed.sql
+# Local work: git worktrees, one per parallel session or task (AGENTS.md)
+/.worktrees/
