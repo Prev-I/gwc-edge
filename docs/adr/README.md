@@ -37,3 +37,4 @@ number either way, and from then on the rule above applies.
 | [0025](0025-a-manual-ci-run-on-main-counts.md) | A CI run started by hand on main counts for the deploy gate, so a fork can deploy (amends 0018) |
 | [0026](0026-start-up-dominates-cpu-time.md) | Start-up dominates the Worker's CPU time; a 22 % smaller module (request URL split without `url`) did not measurably lower it; the module keeps a byte budget (qualifies the 10 ms budget) |
 | [0027](0027-seeding-from-the-known-caches.md) | Without a named source, seeding asks the known caches in order and adds them all before the source's own list (amends 0016) |
+| [0028](0028-classic-gnutella.md) | Proposed opt-in HTTP Gnutella support with a separate database and schedule |
