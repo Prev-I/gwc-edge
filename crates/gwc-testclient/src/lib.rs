@@ -288,15 +288,42 @@ mod tests {
     }
 }
 
-/// Reading the `wrangler dev` output `scripts/integration.sh` captures. Each
-/// test looks only at what was written after it started.
+/// Reading the `wrangler dev` output `scripts/integration.sh` captures. A
+/// test that counts lines looks only at those after its own [`logs::mark`].
 pub mod logs {
     use std::time::{Duration, Instant};
 
-    /// Current size of a log file: the offset a test starts reading from.
+    /// Current size of a log file: an offset to read from. A line of an
+    /// earlier request may still land after it, so a test that counts
+    /// request or error lines starts from [`mark`] instead.
     #[must_use]
     pub fn len(path: &str) -> usize {
         std::fs::metadata(path).map_or(0, |m| usize::try_from(m.len()).unwrap_or(0))
+    }
+
+    /// The offset a test counts lines from: past every earlier request's line.
+    /// `wrangler dev` can write a request's line after answering it, so this
+    /// sends a ping of its own to the Worker behind `path` and waits for that
+    /// line; request lines arrive in request order. A ping is never rate
+    /// limited, and its reply reads nothing from D1.
+    ///
+    /// # Panics
+    ///
+    /// If the ping's line does not appear.
+    #[must_use]
+    pub fn mark(c: &super::Client, path: &str) -> usize {
+        // The cache keeps 16 characters of a version: this has 14.
+        let id = format!(
+            "m{:x}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_micros())
+        );
+        let from = len(path);
+        let _ = c.get(&format!("?ping=1&client=TEST&version={id}"));
+        let seen = settle(path, from, 1, |v| v["version"] == id.as_str());
+        assert_eq!(seen.len(), 1, "the marker ping's line in {path}");
+        len(path)
     }
 
     /// The JSON objects in a log from byte `from` on, colour codes and

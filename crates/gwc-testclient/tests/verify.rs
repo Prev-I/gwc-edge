@@ -27,7 +27,7 @@
 //! The advertisement's caches are seeded `verified` and just checked, so no
 //! cron run touches them until a test makes them due ([`make_due`]).
 
-use gwc_testclient::logs::{is_request_line, json_since, len, settle};
+use gwc_testclient::logs::{is_request_line, json_since, len, mark, settle};
 use gwc_testclient::{Client, Reply};
 
 fn client() -> Client {
@@ -45,7 +45,8 @@ fn cron(c: &Client, log: &str) {
         c.get("/cdn-cgi/local/scheduled?cron=*/10+*+*+*+*").status,
         200
     );
-    settle(log, from, 1, |v| v["kind"] == "cron");
+    let run = settle(log, from, 1, |v| v["kind"] == "cron");
+    assert!(!run.is_empty(), "no summary line from the cron run");
 }
 
 fn listed(r: &Reply, prefix: &str, value: &str) -> bool {
@@ -156,7 +157,7 @@ fn hub_line(log: &str, from: usize, ip: &str) -> serde_json::Value {
 #[ignore = "needs a running cache: scripts/integration.sh"]
 fn hubs_are_judged_by_their_handshake() {
     let (c, log) = (client(), log_file());
-    let from = len(&log);
+    let from = mark(&c, &log);
     for hub in [
         "4.2.5.1", "4.2.6.1", "4.2.7.1", "4.2.8.1", "4.2.9.1", "4.2.10.1",
     ] {
@@ -282,7 +283,7 @@ fn a_cache_deleted_after_failed_pings_is_declined_when_submitted_again() {
     }
     assert!(deleted(0), "the seeded cache was never deleted");
 
-    let from = len(&log);
+    let from = mark(&c, &log);
     ok_reply(&c.submit("http://gone.example.net/gwc/"));
     let line = settle(&log, from, 1, is_request_line).remove(0);
     assert_eq!(line["update"], "url:dead", "{line}");
