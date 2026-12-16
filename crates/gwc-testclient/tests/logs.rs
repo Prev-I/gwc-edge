@@ -1,11 +1,12 @@
 //! Logging, end to end: one JSON line per request on every path, no
 //! requester address, and D1 errors at error level by statement name. Reads
-//! the `wrangler dev` output files `scripts/integration.sh` captures; each
-//! test looks only at the lines written after it started, so other tests'
-//! requests cannot satisfy it.
+//! the `wrangler dev` output files `scripts/integration.sh` captures; a
+//! test that counts lines looks only at those after its own marker
+//! (`logs::mark`), so other tests' requests cannot satisfy it, even when their
+//! lines land late.
 
 use gwc_testclient::Client;
-use gwc_testclient::logs::{is_request_line, json_since, len, settle};
+use gwc_testclient::logs::{is_request_line, json_since, mark, settle};
 
 /// A request to send: method, path or query, extra headers.
 struct Req {
@@ -93,7 +94,7 @@ fn one_json_line_per_request_on_every_path() {
     let host = canonical
         .trim_start_matches("http://")
         .trim_end_matches('/');
-    let from = len(&log);
+    let from = mark(&c, &log);
 
     let requests = every_path(host);
     for (r, _) in &requests {
@@ -146,6 +147,9 @@ fn one_json_line_per_request_on_every_path() {
 #[ignore = "needs a running cache: scripts/integration.sh"]
 fn no_line_carries_the_requester_address() {
     let log = std::env::var("GWC_LOG_FILE").expect("GWC_LOG_FILE");
+    let c = Client::new(&std::env::var("GWC_BASE_URL").expect("GWC_BASE_URL"));
+    // Wait for every earlier request's line before reading them all.
+    let _ = mark(&c, &log);
     for v in json_since(&log, 0) {
         assert!(!v.to_string().contains("127.0.0.1"), "{v}");
     }
@@ -156,7 +160,7 @@ fn no_line_carries_the_requester_address() {
 fn a_failed_d1_call_is_one_error_line_and_no_further_access() {
     let log = std::env::var("GWC_DEGRADED_LOG_FILE").expect("GWC_DEGRADED_LOG_FILE");
     let c = Client::new(&std::env::var("GWC_DEGRADED_URL").expect("GWC_DEGRADED_URL"));
-    let from = len(&log);
+    let from = mark(&c, &log);
     // /healthz would make two D1 calls; the first fails, the second must not
     // be attempted.
     let _ = c.get("/healthz");

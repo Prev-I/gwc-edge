@@ -5,7 +5,7 @@
 //! Run by `scripts/integration.sh`.
 
 use gwc_testclient::Client;
-use gwc_testclient::logs::{is_request_line, len, settle};
+use gwc_testclient::logs::{is_request_line, mark, settle};
 
 fn client() -> Client {
     Client::new(
@@ -50,7 +50,7 @@ fn an_unavailable_rate_limiter_lets_requests_through_and_says_so() {
     let log = std::env::var("GWC_DEGRADED_LOG_FILE").expect("GWC_DEGRADED_LOG_FILE");
     let c = client();
     let me = [("CF-Connecting-IP", "2001:db8:1111:1::1")];
-    let from = len(&log);
+    let from = mark(&c, &log);
     for _ in 0..3 {
         let r = c.request(
             "GET",
@@ -77,7 +77,7 @@ fn an_unavailable_rate_limiter_lets_requests_through_and_says_so() {
     }
 
     // Requests that are never rate limited are not marked.
-    let from = len(&log);
+    let from = mark(&c, &log);
     let _ = c.get("?ping=1&client=TEST&version=0.1");
     let ping = settle(&log, from, 1, is_request_line);
     assert!(ping[0].get("rate_limit").is_none(), "{}", ping[0]);
@@ -94,8 +94,9 @@ fn g1_is_self_only() {
 fn update_is_period_then_ok() {
     // From the hub's own address, so the claim really reaches (failing) D1.
     let log = std::env::var("GWC_DEGRADED_LOG_FILE").expect("GWC_DEGRADED_LOG_FILE");
-    let from = len(&log);
-    let r = client().update_from("8.8.4.4", "8.8.4.4:6346", 12, 7300, 300, None);
+    let c = client();
+    let from = mark(&c, &log);
+    let r = c.update_from("8.8.4.4", "8.8.4.4:6346", 12, 7300, 300, None);
     assert_eq!(r.status, 200);
     assert_eq!(r.lines(), ["i|update|period|3600", "i|update|OK"]);
     let lines = settle(&log, from, 1, is_request_line);

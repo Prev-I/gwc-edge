@@ -9,7 +9,7 @@
 //! (ADR-0011). `TEST_DIAL` maps 4.2.2.1 to a fake hub that accepts; every
 //! other hub here is blocked, so it fails its check (`tests/verify.rs`).
 
-use gwc_testclient::logs::{is_request_line, len, settle};
+use gwc_testclient::logs::{is_request_line, mark, settle};
 use gwc_testclient::{Client, Reply};
 
 fn client() -> Client {
@@ -74,7 +74,7 @@ fn shareaza_session_lists_the_hub_after_its_handshake() {
     let me = [("CF-Connecting-IP", "4.2.2.1")];
     let hostfile = "?get=1&hostfile=1&net=gnutella2&ping=1&pv=4&client=RAZA2.7.10.6\
         &getleaves=1&getnetworks=1&getclusters=0&getvendors=1&getuptime=1";
-    let from = len(&log);
+    let from = mark(&c, &log);
 
     // 1. ping
     let ping = c.request("GET", "?ping=1&client=RAZA2.7.10.6", &me);
@@ -207,7 +207,7 @@ fn gets_are_limited_per_source_and_kind_and_still_succeed() {
     let source = [("CF-Connecting-IP", "2001:db8:ffff:1::1")];
     let hostfile = "?get=1&hostfile=1&net=gnutella2&ping=1&pv=4&client=RAZA2.7.10.6";
     let urlfile = "?get=1&urlfile=1&net=gnutella2&ping=1&pv=4&client=RAZA2.7.10.6";
-    let from = len(&log);
+    let from = mark(&c, &log);
 
     let first = c.request("GET", hostfile, &source);
     let _second = c.request("GET", hostfile, &source);
@@ -243,7 +243,7 @@ fn gets_are_limited_per_source_and_kind_and_still_succeed() {
 fn a_second_update_within_a_minute_is_answered_ok_and_not_processed() {
     let log = std::env::var("GWC_LOG_FILE").expect("GWC_LOG_FILE");
     let c = client();
-    let from = len(&log);
+    let from = mark(&c, &log);
     ok_reply(&c.update_from("4.2.2.5", "4.2.2.5:6346", 1, 7300, 300, None));
     ok_reply(&c.update_from("4.2.2.5", "4.2.2.5:6346", 2, 7300, 300, None));
     let lines = settle(&log, from, 2, is_request_line);
@@ -257,7 +257,7 @@ fn a_second_update_within_a_minute_is_answered_ok_and_not_processed() {
 fn seeded_hubs_coalesce_or_back_off_as_planned() {
     let log = std::env::var("GWC_LOG_FILE").expect("GWC_LOG_FILE");
     let c = client();
-    let from = len(&log);
+    let from = mark(&c, &log);
     // 8.8.4.4 (verified, seen 120 s before seeding): refreshed within 30
     // minutes on the same port, so nothing is written.
     ok_reply(&c.update_from("8.8.4.4", "8.8.4.4:6346", 12, 7300, 300, None));
@@ -298,7 +298,7 @@ fn pings_and_g1_gets_are_never_limited() {
     let log = std::env::var("GWC_LOG_FILE").expect("GWC_LOG_FILE");
     let c = client();
     let me = [("CF-Connecting-IP", "2001:db8:ffff:2::1")];
-    let from = len(&log);
+    let from = mark(&c, &log);
     for _ in 0..3 {
         assert!(
             c.request("GET", "?ping=1&client=RAZA2.7.10.6", &me).lines()[0].starts_with("i|pong|")
@@ -322,10 +322,18 @@ fn zz_no_log_line_carries_a_requester_address() {
     // A cron line may name a hub it checked when that hub is a listing
     // (addendum C), so only that field is left out of the check.
     let logs = [
-        std::env::var("GWC_LOG_FILE").expect("GWC_LOG_FILE"),
-        std::env::var("GWC_DEGRADED_LOG_FILE").expect("GWC_DEGRADED_LOG_FILE"),
-    ];
-    for log in &logs {
+        ("GWC_BASE_URL", "GWC_LOG_FILE"),
+        ("GWC_DEGRADED_URL", "GWC_DEGRADED_LOG_FILE"),
+    ]
+    .map(|(url, log)| {
+        (
+            Client::new(&std::env::var(url).expect(url)),
+            std::env::var(log).expect(log),
+        )
+    });
+    for (c, log) in &logs {
+        // Wait for every earlier request's line before reading them all.
+        let _ = mark(c, log);
         for mut v in gwc_testclient::logs::json_since(log, 0) {
             if matches!(v["kind"].as_str(), Some("cron_hub" | "cron_trace"))
                 && let Some(line) = v.as_object_mut()
