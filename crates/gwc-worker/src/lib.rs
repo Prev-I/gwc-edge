@@ -329,8 +329,9 @@ fn text(body: &str) -> Result<Response> {
 }
 
 #[event(scheduled)]
-async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
-    if let Err(e) = cron::run(&env).await {
+async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    let g1 = event.cron() == "5,15,25,35,45,55 * * * *";
+    if let Err(e) = cron::run(&env, g1).await {
         console_error!("{}", gwc_core::log::d1_error_line("cron", &e.to_string()));
         console_log!(
             "{}",

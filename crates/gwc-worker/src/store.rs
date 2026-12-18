@@ -22,6 +22,10 @@ pub const DB: &str = "DB";
 
 pub use gwc_core::snapshot::keys::{CRON, HOSTFILE, STATS};
 
+pub fn pool(env: &Env, g1: bool) -> Result<D1Database> {
+    if g1 { env.d1("G1_DB") } else { db(env) }
+}
+
 pub fn db(env: &Env) -> Result<D1Database> {
     env.d1(DB)
 }
@@ -501,6 +505,64 @@ fn opt_str(s: Option<&str>) -> JsValue {
     s.map_or(JsValue::NULL, JsValue::from)
 }
 
+pub async fn queue_g1(
+    db: &D1Database,
+    claim: &HubClaim,
+    now: u64,
+    plan: gwc_core::update::HubPlan,
+) -> Result<bool> {
+    use gwc_core::update::{G1_HOSTS, G1_PENDING, HubPlan};
+    let sql = if plan == HubPlan::Insert {
+        format!(
+            "INSERT INTO hubs (ip, port, status, source, vendor, version, leaves, max_leaves, \
+             up_since, first_seen, last_seen) \
+             SELECT ?1, ?2, 'unverified', 'update', ?3, ?4, ?5, ?6, ?7, ?8, ?8 \
+             WHERE (SELECT count(*) FROM hubs) < {G1_HOSTS} \
+             AND (SELECT count(*) FROM hubs WHERE status = 'unverified') < {G1_PENDING} \
+             ON CONFLICT (ip) DO NOTHING"
+        )
+    } else {
+        format!(
+            "UPDATE hubs SET port = ?2, status = 'unverified', vendor = ?3, version = ?4, \
+             leaves = ?5, max_leaves = ?6, up_since = ?7, last_seen = ?8 \
+             WHERE ip = ?1 AND (status = 'unverified' OR (status = 'verified' \
+             AND (SELECT count(*) FROM hubs WHERE status = 'unverified') < {G1_PENDING}))"
+        )
+    };
+    let ip = claim.addr.ip().to_string();
+    let result = db
+        .prepare(sql)
+        .bind(&hub_values(&ip, claim, now))?
+        .run()
+        .await?;
+    Ok(result.meta()?.and_then(|m| m.changes) == Some(1))
+}
+
+pub async fn insert_g1_cache(
+    db: &D1Database,
+    url: &CacheUrl,
+    vendor: &str,
+    now: u64,
+) -> Result<bool> {
+    use gwc_core::update::{G1_CACHES, MAX_PER_DOMAIN};
+    let result = db
+        .prepare(format!(
+            "INSERT INTO caches (url, host, status, submitted_by, first_seen) \
+             SELECT ?1, ?2, 'pending', ?3, ?4 WHERE (SELECT count(*) FROM caches) < {G1_CACHES} \
+             AND (SELECT count(*) FROM caches WHERE host = ?2) < {MAX_PER_DOMAIN} \
+             ON CONFLICT (url) DO NOTHING"
+        ))
+        .bind(&[
+            url.url.as_str().into(),
+            url.host.as_str().into(),
+            vendor.into(),
+            num(now),
+        ])?
+        .run()
+        .await?;
+    Ok(result.meta()?.and_then(|m| m.changes) == Some(1))
+}
+
 /// Insert a hub that registered itself, `unverified` until the cron's first
 /// successful handshake (ADR-0011), and count it, in one batch. Writes 2
 /// rows. The counter adds `changes()`, the rows the insert just changed: a
@@ -669,6 +731,7 @@ pub struct QueuedCache {
 
 /// What the cron reads before dialling.
 pub struct CronQueue {
+    pub g1: bool,
     /// One queue per `verify::Class`, each in its own order.
     pub hubs: [Vec<QueuedHub>; 4],
     pub caches: Vec<QueuedCache>,
@@ -738,7 +801,7 @@ fn queue_sql() -> (String, String) {
 /// 16,500 to 19,500 rows a run, 2.4 to 2.8 million a day of the 5 million
 /// allowed, not counting the request path's live fallback; the real network
 /// (35 hubs) reads a few hundred rows a run.
-pub async fn cron_queue(db: &D1Database, now: u64) -> Result<CronQueue> {
+pub async fn cron_queue(db: &D1Database, now: u64, g1: bool) -> Result<CronQueue> {
     #[derive(Deserialize)]
     struct H {
         class: f64,
@@ -814,6 +877,7 @@ pub async fn cron_queue(db: &D1Database, now: u64) -> Result<CronQueue> {
             .map_or(0, |(_, n)| *n)
     };
     Ok(CronQueue {
+        g1,
         hubs: queues,
         caches,
         hubs_live: count("hubs_live"),
@@ -912,8 +976,13 @@ fn dead_cache_statements(
 /// expired. Reads: the verdict and delete statements look rows up by primary
 /// key; the purge and the eviction each scan `hubs`, and the expiry scans
 /// `dead_caches` ([`dead_cache_statements`]).
-pub async fn apply_cron(db: &D1Database, now: u64, w: &CronWrites) -> Result<Removed> {
+pub async fn apply_cron(db: &D1Database, now: u64, w: &CronWrites, g1: bool) -> Result<Removed> {
     use gwc_core::verify::{CacheAction, DEAD_MAX, DEAD_TTL, PURGE_BATCH};
+    let dead_max = if g1 {
+        gwc_core::update::G1_DEAD
+    } else {
+        DEAD_MAX
+    };
     let json = |v: &serde_json::Value| JsValue::from(v.to_string());
     let mut stmts = Vec::new();
     if !w.verdicts.is_empty() {
@@ -966,7 +1035,7 @@ pub async fn apply_cron(db: &D1Database, now: u64, w: &CronWrites) -> Result<Rem
     stmts.push(db.prepare(format!(
         "DELETE FROM hubs WHERE ip IN (SELECT ip FROM hubs WHERE status = 'dead' \
          ORDER BY COALESCE(last_checked, first_seen) ASC \
-         LIMIT min({PURGE_BATCH}, max(0, (SELECT COUNT(*) FROM hubs WHERE status = 'dead') - {DEAD_MAX})))"
+         LIMIT min({PURGE_BATCH}, max(0, (SELECT COUNT(*) FROM hubs WHERE status = 'dead') - {dead_max})))"
     )));
     for c in &w.caches {
         let url: JsValue = c.url.as_str().into();

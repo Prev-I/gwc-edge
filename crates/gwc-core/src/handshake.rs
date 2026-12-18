@@ -1,6 +1,3 @@
-//! The G2 handshake used to verify a hub: what to send, and how to read the
-//! reply.
-//!
 //! The verifier connects as a leaf that will not stay: it sends the opening
 //! `GNUTELLA CONNECT/0.6` block, reads the hub's reply, and closes without the
 //! third step. A Shareaza hub then just logs a dropped connection
@@ -27,10 +24,21 @@ pub const MAX_TRY_HUBS: usize = 50;
 /// `X-Ultrapeer: False` presents us as a leaf.
 #[must_use]
 pub fn connect_request() -> String {
+    opening("application/x-gnutella2")
+}
+
+const G1_MIME: &str = "application/x-gnutella-packets";
+
+#[must_use]
+pub fn classic_request() -> String {
+    opening(G1_MIME)
+}
+
+fn opening(accept: &str) -> String {
     format!(
         "GNUTELLA CONNECT/0.6\r\n\
          User-Agent: {}\r\n\
-         Accept: application/x-gnutella2\r\n\
+         Accept: {accept}\r\n\
          X-Ultrapeer: False\r\n\
          \r\n",
         crate::product_id()
@@ -71,6 +79,39 @@ impl Exchange {
         match self {
             Exchange::Reply(r) => r.verdict(),
             _ => Verdict::Dead,
+        }
+    }
+
+    #[must_use]
+    pub fn verdict_for(&self, g1: bool) -> Verdict {
+        if !g1 {
+            return self.verdict();
+        }
+        let Exchange::Reply(r) = self else {
+            return Verdict::Dead;
+        };
+        let accepts_g1 = |value: &str| {
+            value
+                .split(',')
+                .any(|v| v.trim().eq_ignore_ascii_case(G1_MIME))
+        };
+        let mut ultrapeer = false;
+        for (key, value) in &r.headers {
+            match key.as_str() {
+                "x-ultrapeer" | "x-hub" if value.eq_ignore_ascii_case("true") => ultrapeer = true,
+                "x-ultrapeer" | "x-hub" => return Verdict::Dead,
+                "content-type" if !value.eq_ignore_ascii_case(G1_MIME) => return Verdict::Dead,
+                "accept" if !accepts_g1(value) => return Verdict::Dead,
+                "user-agent" if value.to_ascii_lowercase().contains("foxy") => {
+                    return Verdict::Dead;
+                }
+                _ => {}
+            }
+        }
+        if r.status == 200 && ultrapeer {
+            Verdict::Verified
+        } else {
+            Verdict::Dead
         }
     }
 
@@ -674,5 +715,33 @@ mod tests {
             entries.join(",")
         ));
         assert_eq!(r.try_hubs().len(), MAX_TRY_HUBS);
+    }
+
+    #[test]
+    fn require_a_classic_ultrapeer() {
+        let request = classic_request();
+        assert!(request.contains("Accept: application/x-gnutella-packets\r\n"));
+        assert!(!request.contains("gnutella2"));
+        let check = |headers| {
+            let raw = format!("GNUTELLA/0.6 {headers}\r\n\r\n");
+            Exchange::Reply(done(&raw)).verdict_for(true)
+        };
+        assert_eq!(check("200 OK\r\nX-Ultrapeer: True"), Verdict::Verified);
+        assert_eq!(
+            check("200 OK\r\nX-Hub: true\r\nContent-Type: application/x-gnutella-packets"),
+            Verdict::Verified
+        );
+        for bad in [
+            "503 Busy\r\nX-Ultrapeer: True",
+            "200 OK",
+            "200 OK\r\nX-Ultrapeer: False",
+            "200 OK\r\nX-Ultrapeer: True\r\nContent-Type: application/x-gnutella2",
+            "200 OK\r\nX-Ultrapeer: True\r\nAccept: application/x-gnutella2",
+            "200 OK\r\nX-Ultrapeer: True\r\nX-Hub: False",
+            "200 OK\r\nX-Ultrapeer: True\r\nUser-Agent: Foxy/1",
+        ] {
+            assert_eq!(check(bad), Verdict::Dead);
+        }
+        assert_eq!(Exchange::Timeout.verdict_for(true), Verdict::Dead);
     }
 }

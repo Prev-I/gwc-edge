@@ -202,7 +202,7 @@ Lines are matched by their first field, case-insensitively, in this order:
 | `i\|access\|period\|<s>` | Sets this cache's access period. | `DS:1670-1683` |
 | `i\|force\|remove` | **Removes the cache.** | `DS:1684-1693` |
 | `i\|update\|warning\|bad url` | **Removes the cache.** | `DS:1695-1705` |
-| `i\|networks\|…`, `i\|nets\|…` | The response fails if `gnutella2` is not listed. | `DS:1706-1749` |
+| `i\|networks\|…`, `i\|nets\|…` | The response fails unless the queried network is listed. | `DS:1706-1749` |
 | any other `i\|…` | Ignored, including `i\|error\|…` and `i\|update\|…`. | |
 | `PONG …` | Ignored on G2; on G1 the response fails. | `DS:1750-1757` |
 | a line containing `ERROR` | The response fails, unless the line also contains `Something Failed`. | `DS:1759-1770` |
@@ -353,6 +353,29 @@ A Shareaza hub accepting an incoming connection (`SN:636-702`, `SN:925-1257`):
   - Closing the connection after reading the reply only logs a dropped
     connection on the hub (`SN:267-278`).
   - The handshake times out after 45 s (`Set:303`).
+
+## Optional Gnutella prototype (ADR-0028)
+
+The rules below describe the default deployment. With `G1=on`, only
+`net=gnutella` (case insensitive), missing `net` and empty `net` change.
+They use a separate pool for both `ip=` and `url=`, with the same source,
+address, coalescing and URL checks. No G2 records cross over.
+
+- G1 gets return the requested `h|` and `u|` lines, then self
+  (`DS:1548-1578`). Shareaza omits `ping` on G1 (`DS:1427-1431`) and
+  rejects a pong (`DS:1641-1646`). Gnutonium sends `ping=1` with its get.
+  Answer that combination with `i|nets|gnutella-gnutella2`
+  (`DS:1726-1749`), which both clients understand. A standalone G1 ping
+  gets a pong listing both networks. On G1, `support=1` adds a second
+  support line for `gnutella` (ADR-0024). Updates still get period then OK.
+- Send the 0.6 leaf handshake with `Accept: application/x-gnutella-packets`
+  (`SN:329,366-367`). Require 200 and an explicit ultrapeer role
+  (`SN:796-800`). Accept the classic content type or its omission, as in
+  Gnutonium. If present, `Accept` must include the classic type. Reject
+  Foxy user agents, G2 replies and busy 503s.
+- Ping a submitted G1 cache with `ping=1&net=gnutella` and the usual client
+  and version. Require a v2 pong explicitly listing `gnutella`. A missing
+  network list cannot distinguish a G2-only cache.
 
 ## What gwc-edge emits
 

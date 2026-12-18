@@ -67,10 +67,12 @@ degraded_log="$(mktemp)"
 pid=""
 degraded_pid=""
 fake_pid=""
+g1_config=""
 cleanup() {
   for p in "$pid" "$degraded_pid" "$fake_pid"; do
     [ -n "$p" ] && { kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; }
   done
+  if [ -n "$g1_config" ]; then rm -f "$g1_config"; fi
   rm -rf "$log" "$degraded_log" "$state" "$degraded_state" "${seed_state:-}"
 }
 trap cleanup EXIT
@@ -143,7 +145,7 @@ await_health() {
 # Start the Worker in a fresh process, so its isolate remembers nothing.
 # --test-scheduled exposes /cdn-cgi/local/scheduled, to run the cron on demand.
 start_worker() {
-  wrangler dev --port "$port" --ip 127.0.0.1 --persist-to "$state" --test-scheduled \
+  wrangler dev "$@" --port "$port" --ip 127.0.0.1 --persist-to "$state" --test-scheduled \
     --var "CANONICAL_URL:$self_url" --var "TEST_DIAL:$test_dial" --var "ADVERTISE:on" >>"$log" 2>&1 &
   pid=$!
   await_health "$base" 200 "$pid"
@@ -282,4 +284,33 @@ for want in \
   '"counts": "caches=3 hubs_live=500 hubs_unverified=0"'; do
   grep -qF "$want" <<<"$seeded" || fail "seed: expected $want in $seeded"
 done
+
+stop_worker
+g1_config="$(mktemp ./.gwc-test-XXXXXX.json)"
+node scripts/render-config.mjs wrangler.jsonc "$g1_config" --canonical-url "$self_url" \
+  --database-id 00000000-0000-0000-0000-000000000000 \
+  --g1-database-id 00000000-0000-0000-0000-000000000001
+for db in DB G1_DB; do
+  wrangler d1 migrations apply "$db" --local --persist-to "$state" -c "$g1_config" >/dev/null
+done
+start_worker -c "$g1_config"
+g1_get="${base}?net=gnutella&get=1&spec=2&ping=1&client=NIUM"
+g1_update="${base}?net=gnutella&update=1&client=NIUM&ip=4.2.2.1:6346&url=http://ping.example.net/"
+curl -fsS -H 'CF-Connecting-IP: 4.2.2.1' "$g1_update" | grep -Fxq 'i|update|OK' || fail "G1 update"
+before="$(curl -fsS "$g1_get")"
+[[ "$before" == $'i|nets|gnutella-gnutella2\nu|'"${self_url}|0" ]] || fail "G1 before verification: $before"
+curl -fsS "${base}cdn-cgi/local/scheduled?cron=5,15,25,35,45,55+*+*+*+*" >/dev/null
+after="$(curl -fsS "$g1_get")"
+grep -Fq 'h|4.2.2.1:6346|' <<<"$after" || fail "G1 handshake: $after"
+grep -Fq 'u|http://ping.example.net/|' <<<"$after" || fail "G1 cache ping: $after"
+g2="$(curl -fsS "${base}?get=1&net=gnutella2&client=RAZA")"
+[[ "$g2" == "u|${self_url}|0" ]] || fail "G1 data leaked into G2: $g2"
+for i in {1..9}; do
+  curl -fsS -H "CF-Connecting-IP: 4.3.2.$i" \
+    "${base}?client=NIUM&ip=4.3.2.$i:6346&url=http://cache$i.example.net/" >/dev/null
+done
+caps="$(wrangler d1 execute G1_DB --local --persist-to "$state" -c "$g1_config" --json --command "
+  SELECT (SELECT count(*) FROM hubs WHERE status='unverified') AS pending,
+         (SELECT count(*) FROM caches) AS caches")"
+grep -q '"pending": 8' <<<"$caps" && grep -q '"caches": 8' <<<"$caps" || fail "G1 caps: $caps"
 echo "integration: ok"
