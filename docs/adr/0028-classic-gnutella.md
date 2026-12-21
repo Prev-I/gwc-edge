@@ -1,7 +1,8 @@
 # ADR-0028: Opt-in Gnutella hosts over HTTP
 
-**Status:** proposed for [#50](https://github.com/Prev-I/gwc-edge/issues/50).
-Would amend ADR-0002, ADR-0006, ADR-0012 and ADR-0024. No UDP, GWC1 output or redirects.
+**Status:** accepted, 2026-12-21, for [#50](https://github.com/Prev-I/gwc-edge/issues/50),
+released in 0.7.0 switched off. Switching G1 on follows
+["Before switching G1 on"](#before-switching-g1-on). Amends ADR-0002, ADR-0006, ADR-0012 and ADR-0024. No UDP, GWC1 output or redirects.
 
 ## Isolation
 
@@ -323,8 +324,8 @@ churn, outages, floods and operator queries can change these estimates.
 
 ### Before switching G1 on
 
-This ADR stays proposed, and G1 stays off in production, until the owner
-decides. Four gates come before the switch, in this order.
+G1 stays off in production until the owner decides to switch it on. Four
+gates come first, in this order.
 
 1. **A G2-only baseline.** A week of hourly account usage with G2 alone, and
    the CPU per schedule, recorded as the reserves in the

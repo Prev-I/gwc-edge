@@ -4,6 +4,7 @@
 the verifying cron (ADR-0012). Amended by ADR-0011 (the 150 `unverified` cap
 counts only `X-Try-Hubs` candidates) and by ADR-0012: the 500-hub cap counts
 live rows only (not `dead`), and `dead` rows have bounds of their own.
+Amended by ADR-0028: the opt-in G1 database has caps of its own.
 
 ## Context
 The G2 network has about 35 hubs. Fake registrations cost writes on every

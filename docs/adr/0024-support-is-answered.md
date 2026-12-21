@@ -3,6 +3,8 @@
 **Status:** accepted, 2026-11-13. Amends ADR-0008 (which parameters make a
 protocol request), and changes the `support` row of `docs/protocol.md`
 ("Shareaza wiki: specification 2.1") from not supported to supported.
+Amended by ADR-0028: with G1 on, a G1 request (`net=gnutella`, or a missing
+or empty `net`) with `support=1` also gets `i|support|gnutella`.
 
 ## Context
 `support=1` is Skulls' extension for asking a cache which networks it serves.
