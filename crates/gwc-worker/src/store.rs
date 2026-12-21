@@ -513,7 +513,7 @@ fn opt_str(s: Option<&str>) -> JsValue {
 //
 // The slot path trusts the counters. The admission guard reads the `counts`
 // rows `hubs_live` and `hubs_unverified` and does not count `hubs`, so every
-// statement that makes a G1 row ACTIVE or PENDING must bump them in the same
+// statement that makes a row newly ACTIVE or PENDING must bump them in the same
 // batch (`admit_g1`). They may overstate until the cron's recount and may
 // never understate. The two ways a counter can understate are an operator
 // restoring a missing row below the real count (docs/operations.md restores

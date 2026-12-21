@@ -29,12 +29,15 @@ pub const UPDATE_LIMITER: &str = "UPDATE_LIMITER";
 /// G1 updates per registration group (a /24 or /48): 4 per 60 s.
 pub const G1_GROUP_LIMITER: &str = "G1_GROUP_LIMITER";
 
-/// Whether this request may proceed. Fail-open: a missing or failing binding
-/// allows it. Every such request is marked in its own log line, and the
-/// first one per binding in an isolate also logs one warning naming that
-/// binding: not one per request, which would double the log volume. Neither
-/// carries the error text, since the key the binding was called with holds
-/// the address.
+/// Whether this request may proceed. Fail-open per binding: a missing or
+/// failing binding does not refuse, it is skipped. A request that no limiter
+/// could check is allowed. On G1 an update meets two bindings, so one that
+/// works can still refuse it (the group's limit with the address limiter
+/// down, or the address's with the group limiter down). A request let
+/// through unchecked is marked in its own log line, and the first one per
+/// binding in an isolate also logs one warning naming that binding: not one
+/// per request, which would double the log volume. Neither carries the error
+/// text, since the key the binding was called with holds the address.
 pub async fn admit(env: &Env, source: &str, kind: RateKind, g1: bool) -> Admission {
     let binding = match kind {
         RateKind::Update => UPDATE_LIMITER,
