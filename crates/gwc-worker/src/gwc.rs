@@ -6,15 +6,16 @@ use std::rc::Rc;
 use gwc_core::config::Config;
 use gwc_core::counters::{Key, Kind};
 use gwc_core::log::{Outcome, RATE_LIMIT_UNAVAILABLE};
-use gwc_core::policy::RateKind;
+use gwc_core::policy::{Admission, RateKind};
 use gwc_core::query::{self, Net, Query};
 use gwc_core::response::{Line, Refusal, get_reply, render, update_reply};
 use gwc_core::snapshot::{MAX_SNAPSHOT_AGE, Snapshot};
 use gwc_core::update::{self, CachePlan, HubPlan};
 use worker::{Env, Result};
 
-use crate::limiter::{self, Admission};
+use crate::limiter;
 use crate::probe::Probe;
+use crate::store::Room;
 use crate::{memo, store};
 
 /// What answering a GWC request produced, for the response and the log line.
@@ -353,8 +354,9 @@ async fn store_hub(
                 .run("g1_host_room", || store::g1_host_room(db, &group))
                 .await
             {
-                Ok(true) => {}
-                Ok(false) => return "full",
+                Ok(Room::Yes) => {}
+                Ok(Room::Full) => return "full",
+                Ok(Room::NoCounter) => return "no_counter",
                 Err(_) => return "error",
             }
         }
@@ -442,8 +444,9 @@ async fn store_cache(
             .run("g1_cache_room", || store::g1_cache_room(db, &group))
             .await
         {
-            Ok(true) => {}
-            Ok(false) => return "full",
+            Ok(Room::Yes) => {}
+            Ok(Room::Full) => return "full",
+            Ok(Room::NoCounter) => return "no_counter",
             Err(_) => return "error",
         }
         probe

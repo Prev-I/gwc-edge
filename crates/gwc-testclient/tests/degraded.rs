@@ -76,6 +76,20 @@ fn an_unavailable_rate_limiter_lets_requests_through_and_says_so() {
         assert!(!w.to_string().contains("2001:db8"), "{w}");
     }
 
+    // Each binding is named once it fails, not only the first to fail in the
+    // isolate: an update goes through UPDATE_LIMITER, a get through GET_LIMITER.
+    let from = mark(&c, &log);
+    let _ = c.update_from("8.8.4.4", "8.8.4.4:6346", 12, 7300, 300, None);
+    settle(&log, from, 1, is_request_line);
+    let named: Vec<String> = gwc_testclient::logs::json_since(&log, 0)
+        .into_iter()
+        .filter(|v| v["event"] == "rate_limiter_unavailable")
+        .filter_map(|v| v["binding"].as_str().map(str::to_owned))
+        .collect();
+    for binding in ["GET_LIMITER", "UPDATE_LIMITER"] {
+        assert!(named.iter().any(|n| n == binding), "{binding} in {named:?}");
+    }
+
     // Requests that are never rate limited are not marked.
     let from = mark(&c, &log);
     let _ = c.get("?ping=1&client=TEST&version=0.1");
