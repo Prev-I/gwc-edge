@@ -56,15 +56,37 @@ The admission guard trusts these rows, so a row restored below the real
 count would let registrations past a cap until the next run. At the cap the
 guard refuses until the next G1 run recounts the row down from the table.
 
-Before enabling G1, record the busiest hour of a G2-only baseline week
-for each account metric below. Use these measured reserves in the
+The reserves below are the busiest hour of a G2-only baseline week for
+each account metric. Use them in the
 [ADR-0028 switch-off rule](adr/0028-classic-gnutella.md#when-to-switch-g1-off).
 
 | Account metric | Daily quota | Peak hour reserve |
-|---|---:|---|
-| D1 rows read | 5,000,000 | Pending baseline |
-| D1 rows written | 100,000 | Pending baseline |
-| Worker requests | 100,000 | Pending baseline |
+|---|---:|---:|
+| D1 rows read | 5,000,000 | 9,941 |
+| D1 rows written | 100,000 | 155 |
+| Worker requests | 100,000 | 2,303 |
+
+The baseline week is 2026-12-14 to 2026-12-20 UTC, with G2 alone on the
+account: one Worker and one D1 database, running the builds deployed from
+`main` before 0.7.0, up to 0.6.1. The figures come from the account's
+GraphQL Analytics API, which keeps 90 days of data on this account
+(`notOlderThan` in the account's dataset settings):
+`d1AnalyticsAdaptiveGroups` (`rowsRead`, `rowsWritten`) and
+`workersInvocationsAdaptive` (`requests`), summed by `datetimeHour`. In a
+day, the account read at most 211,539 rows, wrote at most 2,179 rows and
+served at most 5,638 requests that week. The request peak came from a
+scanner probing paths the Worker answers with 404, without D1. It stays
+the reserve, because the switch-off rule counts the account's requests.
+
+Every run of the G2 cron (`*/10 * * * *`) that week succeeded, with a CPU
+time of 27.9 ms at the median, 51.6 ms at the 95th percentile and 129 ms
+at most (`workersInvocationsScheduled`, `cpuTimeUs`). These are above the
+Free plan's 10 ms per Cron Trigger. Part of it is a fresh isolate's
+start-up, which appears inside `cpuTime` (ADR-0026, inferred, not
+documented by Cloudflare); the rest is the run's own work. No run has
+ended `exceededCpu`, which is the failure signal. Compare the G1
+schedule's runs with these figures: a G1 run well above the G2 maximum, or
+any `exceededCpu`, is worth investigating before the soak goes on.
 
 Each UTC hour, add the last hour's usage times the hours remaining to
 usage since midnight. If any projection reaches its quota minus its
@@ -270,8 +292,9 @@ two failures delete the cache from the client.
 
 **Cron failing or cut short.** The Free plan's limit is 10 ms of CPU per
 Cron Trigger, but a `cpuTime` above it is not a symptom by itself: the
-production cron shows about 20 to 110 ms on the dashboard and no run was cut
-short (ADR-0026). A run that ends `exceededCpu` is.
+production cron measured 27.9 ms at the median and up to 129 ms in the
+G2 baseline week ([Optional G1 monitoring](#optional-g1-monitoring)), and
+no run was cut short (ADR-0026). A run that ends `exceededCpu` is.
 - Symptom: `/healthz` `cron: stalled` or `never_run`; `cron_failed` lines;
   gets logging `snapshot: live` (the read path rebuilt the snapshot itself).
 - Effect: hostfiles still work, from the live fallback, at more D1 reads.
