@@ -39,6 +39,9 @@ pub const G1_HOSTS: u64 = 64;
 pub const G1_PENDING: u64 = 12;
 /// Failed G1 hosts retained for backoff outside the active pool.
 pub const G1_DEAD: u64 = 128;
+/// Failed G1 hosts retained from one IPv4 /24, within [`G1_DEAD`]: the ones
+/// with the most failures, then the most recent check.
+pub const G1_DEAD_PER_24: u64 = 8;
 /// Maximum active G1 registrations from one IPv4 /24.
 pub const G1_HOSTS_PER_24: u64 = 2;
 /// G1 cache URLs across all verification states.

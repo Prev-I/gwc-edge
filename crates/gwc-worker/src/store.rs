@@ -1108,31 +1108,68 @@ fn dead_cache_statements(
     Ok(stmts)
 }
 
+/// The expiry and eviction statements of a pool. G2 keeps one global cap on
+/// `dead` rows. G1 keeps the rows its backoff needs, and never evicts a
+/// reserved return, which belongs to the active cap.
+fn history_sql(g1: bool) -> (String, String) {
+    use gwc_core::verify::{DEAD_MAX, PURGE_BATCH};
+    if g1 {
+        use gwc_core::update::{G1_DEAD, G1_DEAD_PER_24};
+        let history = "status = 'dead' AND last_seen <= COALESCE(last_checked, 0)";
+        let purge = format!(
+            "DELETE FROM hubs WHERE ip IN (SELECT ip FROM hubs WHERE {history} \
+             AND last_seen < ?1 AND COALESCE(last_checked, first_seen) < ?1 LIMIT {PURGE_BATCH})"
+        );
+        // Two rules in one statement, so the cron's ledger is unchanged, and
+        // at most PURGE_BATCH rows go. (a) is the global overflow beyond
+        // G1_DEAD, the least valuable first. (b) lets a /24 keep only its
+        // G1_DEAD_PER_24 most valuable rows: most failures, then most
+        // recent check. `key` sorts in that order, with the address last to
+        // break ties. For each /24 over its allowance, `cut` is the key of
+        // the last row it keeps, and the rows below it go. A window
+        // function ranks the same rows, but D1 counts every row it reads
+        // again: 965 reads a run at full occupancy against 517 here.
+        let keep = G1_DEAD_PER_24 - 1;
+        let key = "printf('%010d%010d%s', failures, COALESCE(last_checked, first_seen), ip)";
+        let evict = format!(
+            "WITH crowded AS MATERIALIZED (SELECT p, (SELECT {key} FROM hubs \
+             WHERE ip >= p AND ip < rtrim(p, '.') || '/' AND {history} \
+             ORDER BY 1 DESC LIMIT 1 OFFSET {keep}) AS cut \
+             FROM (SELECT rtrim(ip, '0123456789') AS p FROM hubs WHERE {history} \
+             GROUP BY p HAVING count(*) > {G1_DEAD_PER_24})) \
+             DELETE FROM hubs WHERE ip IN (SELECT ip FROM hubs, crowded \
+             WHERE ip >= p AND ip < rtrim(p, '.') || '/' AND {history} AND {key} < cut \
+             UNION SELECT ip FROM (SELECT ip FROM hubs WHERE {history} \
+             ORDER BY failures ASC, COALESCE(last_checked, first_seen) ASC \
+             LIMIT min({PURGE_BATCH}, max(0, (SELECT COUNT(*) FROM hubs WHERE {history}) - {G1_DEAD}))) \
+             LIMIT {PURGE_BATCH})"
+        );
+        (purge, evict)
+    } else {
+        let history = "status = 'dead'";
+        let purge = format!(
+            "DELETE FROM hubs WHERE ip IN (SELECT ip FROM hubs WHERE {history} \
+             AND last_seen < ?1 AND COALESCE(last_checked, first_seen) < ?1 LIMIT {PURGE_BATCH})"
+        );
+        let evict = format!(
+            "DELETE FROM hubs WHERE ip IN (SELECT ip FROM hubs WHERE {history} \
+             ORDER BY COALESCE(last_checked, first_seen) ASC \
+             LIMIT min({PURGE_BATCH}, max(0, (SELECT COUNT(*) FROM hubs WHERE {history}) - {DEAD_MAX})))"
+        );
+        (purge, evict)
+    }
+}
+
 /// Expiry and overflow eviction share the same pool. A reserved G1
 /// return belongs to the active cap and cannot be evicted as history.
 fn history_statements(db: &D1Database, now: u64, g1: bool) -> Result<[D1PreparedStatement; 2]> {
-    use gwc_core::verify::{DEAD_MAX, DEAD_TTL, PURGE_BATCH};
-    let (dead_max, history, order) = if g1 {
-        (
-            gwc_core::update::G1_DEAD,
-            "status = 'dead' AND last_seen <= COALESCE(last_checked, 0)",
-            "failures ASC, ",
-        )
-    } else {
-        (DEAD_MAX, "status = 'dead'", "")
-    };
-    let purge = db
-        .prepare(format!(
-            "DELETE FROM hubs WHERE ip IN (SELECT ip FROM hubs WHERE {history} \
-             AND last_seen < ?1 AND COALESCE(last_checked, first_seen) < ?1 LIMIT {PURGE_BATCH})"
-        ))
-        .bind(&[num(now.saturating_sub(DEAD_TTL))])?;
-    let evict = db.prepare(format!(
-        "DELETE FROM hubs WHERE ip IN (SELECT ip FROM hubs WHERE {history} \
-         ORDER BY {order}COALESCE(last_checked, first_seen) ASC \
-         LIMIT min({PURGE_BATCH}, max(0, (SELECT COUNT(*) FROM hubs WHERE {history}) - {dead_max})))"
-    ));
-    Ok([purge, evict])
+    use gwc_core::verify::DEAD_TTL;
+    let (purge, evict) = history_sql(g1);
+    Ok([
+        db.prepare(purge)
+            .bind(&[num(now.saturating_sub(DEAD_TTL))])?,
+        db.prepare(evict),
+    ])
 }
 
 /// Apply a run's results in one batch (ADR-0012). Each guard is evaluated
@@ -1234,4 +1271,42 @@ pub async fn apply_cron(db: &D1Database, now: u64, w: &CronWrites, g1: bool) -> 
         purged: changes(purge_at),
         evicted: changes(purge_at + 1),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::history_sql;
+
+    #[test]
+    fn g2_history_statements_are_exactly_what_g2_has_always_run() {
+        let (purge, evict) = history_sql(false);
+        assert_eq!(
+            purge,
+            "DELETE FROM hubs WHERE ip IN (SELECT ip FROM hubs WHERE status = 'dead' \
+             AND last_seen < ?1 AND COALESCE(last_checked, first_seen) < ?1 LIMIT 100)"
+        );
+        assert_eq!(
+            evict,
+            "DELETE FROM hubs WHERE ip IN (SELECT ip FROM hubs WHERE status = 'dead' \
+             ORDER BY COALESCE(last_checked, first_seen) ASC \
+             LIMIT min(100, max(0, (SELECT COUNT(*) FROM hubs WHERE status = 'dead') - 1000)))"
+        );
+    }
+
+    #[test]
+    fn g1_eviction_trims_each_slash_24_inside_the_one_statement() {
+        let (purge, evict) = history_sql(true);
+        assert!(
+            purge.contains("last_seen <= COALESCE(last_checked, 0)"),
+            "{purge}"
+        );
+        assert!(
+            evict.starts_with("WITH crowded AS MATERIALIZED ("),
+            "{evict}"
+        );
+        assert!(evict.contains("GROUP BY p HAVING count(*) > 8"), "{evict}");
+        assert!(evict.contains("LIMIT 1 OFFSET 7"), "{evict}");
+        assert!(evict.contains("- 128)"), "{evict}");
+        assert!(evict.ends_with("LIMIT 100)"), "{evict}");
+    }
 }
