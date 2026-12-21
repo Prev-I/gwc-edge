@@ -40,6 +40,10 @@ and a commit that was never merged could leave the gate out. A
 - **CI also runs on release tags.** `ci.yml` gains a trigger on pushes of
   tags matching `v*.*.*`. It can be started by hand on a tag as well. Both
   runs test the tagged commit.
+  - A run on a tag gets a concurrency group of its own, keyed by the tag's
+    ref. With the group keyed by commit, the tag's run waits behind the run
+    on `main` for the same commit, and a third run on that commit cancels
+    it, so no deploy follows.
 - **Only a release tag deploys.**
   - `deploy.yml` keeps its `workflow_run` trigger on CI. Its `branches`
     filter changes from `main` to release tag names, so runs for pull
@@ -48,10 +52,13 @@ and a commit that was never merged could leave the gate out. A
   - The workflow can also be started by hand from `main`, with an input
     `tag` and an input `rollback` (default false).
   - In both cases the workflow file and the gate are `main`'s.
-- **Concurrency stays at the workflow level:** one deploy at a time, never
-  cancelled half-way. GitHub keeps one running and one pending run, and a
-  newer pending run cancels the older one. A deploy shown as cancelled is
-  started again by hand.
+- **Concurrency moves from the workflow to the deploy job:** one deploy at
+  a time, never cancelled half-way. A run whose job the `if` skips then
+  never enters the group. At the workflow level it did: a pull request
+  whose branch is named like a release tag passes the `branches` filter,
+  and its run, although skipped, can cancel a pending deploy. GitHub still
+  keeps one running and one pending deploy, and a newer pending one cancels
+  the older. A deploy shown as cancelled is started again by hand.
 - **The job's `if` checks the event.** The run must come from a `push` or
   `workflow_dispatch` CI run in this repository
   (`workflow_run.head_repository.full_name == github.repository`). The tag
@@ -174,18 +181,28 @@ Missing evidence or an API failure fails the job (fail closed).
     where ADR-0025 needed only the browser.
   - The README's "Run your own (from a fork)" describes these steps.
 
-### Checked on a test repository before the gate is written
+### Checked on a test repository
 
-- How the `workflow_run` payload reports a CI run on a tag: `head_branch`,
-  and whether `head_sha` is the commit or the tag object.
-- That the `branches` filter on release tag names matches those runs. A
-  pull request from a fork whose branch is named like a release tag also
-  passes the filter: the job's `if` stops it, but its skipped run still
-  joins the `deploy` concurrency group and can cancel a pending deploy.
-  That case is tested too, and the risk stays documented.
-- Whether a CI run on a tag shares `ci.yml`'s concurrency group with the
-  run on `main` for the same commit, so that one could cancel the other.
-- Whether the release form creates a lightweight tag.
+On 2026-12-21, on a private repository with copies of this repository's
+triggers and concurrency settings and no code:
+- **A CI run on a tag** reaches `deploy.yml` with `event` `push`, or
+  `workflow_dispatch` when started by hand on the tag. Its `head_branch` is
+  the tag's name and its `head_sha` is the commit, not the tag object. The
+  deploy job runs with `github.ref` `refs/heads/main`.
+- **The `branches` filter `v[0-9]*`** starts a deploy run for CI runs on
+  tags and none for runs on `main`. A pull request from a branch named
+  `v9.9.9` passes it too, and its job is skipped.
+- **With concurrency at the workflow level,** that skipped run waited as the
+  pending deploy and was cancelled by the next one; it could as well have
+  cancelled a real one. With concurrency on the job, it was skipped at once
+  and a pending deploy ran.
+- **With `ci.yml`'s group keyed by commit,** a tag's CI run was cancelled by
+  two later runs on the same commit. Keyed by the tag's ref, the tag's run
+  ran beside the run on `main` and a run started by hand, and its deploy
+  followed.
+- **A release created through the API on a new tag name** creates a
+  lightweight tag, and that tag's push starts CI. The gate refuses it at
+  condition 2.
 
 ## Consequences
 
