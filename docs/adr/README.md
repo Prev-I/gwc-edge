@@ -41,5 +41,6 @@ number either way, and from then on the rule above applies.
 | [0026](0026-start-up-dominates-cpu-time.md) | Start-up dominates the Worker's CPU time; a 22 % smaller module (request URL split without `url`) did not measurably lower it; the module keeps a byte budget (qualifies the 10 ms budget) |
 | [0027](0027-seeding-from-the-known-caches.md) | Without a named source, seeding asks the known caches in order and adds them all before the source's own list (amends 0016) |
 | [0028](0028-classic-gnutella.md) | Opt-in HTTP Gnutella support with a separate database and schedule, released switched off (amends 0002, 0006, 0012 and 0024) |
+| [0029](0029-production-deploys-from-release-tags.md) | Proposed: production deploys only from immutable release tags with green CI, not on every merge (amends 0015, 0018 and 0025) |
 | [0030](0030-snapshot-write-back-does-not-degrade.md) | A failed snapshot write-back is logged and counted as a D1 error, but does not degrade the reply (amends 0007) |
 | [0031](0031-request-counters-as-built.md) | Request counters as built: hourly `request_log` rows, about 12,500 expected writes per 100,000 requests, `clients_seen` unused, no expiry (amends 0004) |
