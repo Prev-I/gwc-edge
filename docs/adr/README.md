@@ -13,7 +13,7 @@ number either way, and from then on the rule above applies.
 | [0001](0001-d1-for-all-state.md) | D1, not KV, holds all state |
 | [0002](0002-shareaza-is-the-oracle.md) | Shareaza is the protocol oracle; no reply may cost the cache its place |
 | [0003](0003-hostfile-from-a-cron-rendered-snapshot.md) | Gets are served from a cron-rendered snapshot |
-| [0004](0004-sampled-request-counters.md) | Request counters are sampled, 1 in 8 |
+| [0004](0004-sampled-request-counters.md) | Request counters are sampled, 1 in 8 (amended by 0031) |
 | [0005](0005-rate-limiting-binding.md) | Rate limiting uses the Workers Rate Limiting binding |
 | [0006](0006-capacity-caps-and-who-may-enter.md) | Capacity caps, and what may enter `hubs` (amended by 0011 and 0012) |
 | [0007](0007-degraded-mode.md) | Degraded mode: the protocol minimum, no further D1 access (amended by 0030) |
@@ -39,3 +39,4 @@ number either way, and from then on the rule above applies.
 | [0027](0027-seeding-from-the-known-caches.md) | Without a named source, seeding asks the known caches in order and adds them all before the source's own list (amends 0016) |
 | [0028](0028-classic-gnutella.md) | Proposed opt-in HTTP Gnutella support with a separate database and schedule |
 | [0030](0030-snapshot-write-back-does-not-degrade.md) | A failed snapshot write-back is logged and counted as a D1 error, but does not degrade the reply (amends 0007) |
+| [0031](0031-request-counters-as-built.md) | Request counters as built: hourly `request_log` rows, about 12,500 expected writes per 100,000 requests, `clients_seen` unused, no expiry (amends 0004) |

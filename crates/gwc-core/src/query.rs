@@ -33,8 +33,8 @@ pub struct Client {
     pub version: String,
 }
 
-/// Longest version string kept. Longer values are truncated, so that clients
-/// cannot mint unbounded `clients_seen` rows.
+/// Longest version string kept. Longer values are truncated, so that a
+/// stored version (`request_log`, `hubs`) always fits its column's CHECK.
 pub const MAX_VERSION_LEN: usize = 16;
 
 /// Longest `net` value kept.

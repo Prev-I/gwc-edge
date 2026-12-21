@@ -3,8 +3,10 @@
 //!
 //! Exact per-request counting costs one D1 row write per request, which a
 //! flood turns into the whole daily write quota. A sampled request writes
-//! `n = n + SAMPLE_K`, so counts are unbiased estimates and writes are bounded
-//! at `requests / SAMPLE_K` whatever keys a client invents.
+//! `n = n + SAMPLE_K`, so counts are unbiased estimates and writes are
+//! expected to be `requests / SAMPLE_K` whatever keys a client invents. Each
+//! request is sampled independently, so that is an expectation, not a cap
+//! (ADR-0031).
 
 use crate::query::Query;
 

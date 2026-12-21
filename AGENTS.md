@@ -90,7 +90,9 @@ every push to `main`, and when started by hand (ADR-0025).
 - **Count D1 row writes.** The Free plan allows 100,000 rows written per day and
   fails every query beyond it until 00:00 UTC. Each row a statement changes is
   one written row, an in-place `UPDATE` included, and each index on a changed
-  column adds one more. Aggregating counters by hour bounds storage, not writes.
+  column adds one more. Aggregating counters by hour merges an hour's
+  repeated keys; it bounds neither writes nor storage, and `request_log` rows
+  never expire (ADR-0031).
 - **The request path writes nothing** unless a read in the same invocation
   showed a row will change. The exceptions are the sampled request counter
   (1 request in 8 writes `n = n + 8`) and the health flush (at most two rows
