@@ -332,13 +332,19 @@ g1_label_count() { grep -cF "\"update\":\"$1\"" "$log" || true; }
 # The rate limiter counts in fixed windows of the wall clock (miniflare uses
 # floor(now / period)), so a minute boundary inside a sequence of five
 # updates resets the group allowance and the fifth passes. Start each such
-# sequence with at least 40 s left in the current minute. A sequence takes a
-# few seconds, but a slow log (the steps wait for it) can stretch it.
+# sequence with at least 20 s left in the current minute, and check with
+# g1_same_window that it did not cross one: bash and the limiter read the same
+# clock, and floor(ms / 60000) equals floor(floor(ms / 1000) / 60).
 g1_wait_for_window() {
   local left=$((60 - $(date +%s) % 60))
-  if ((left < 40)); then
+  if ((left < 20)); then
     sleep "$((left + 1))"
   fi
+  g1_window=$(($(date +%s) / 60))
+}
+g1_same_window() {
+  [ "$(($(date +%s) / 60))" = "$g1_window" ] \
+    || fail "$1: a rate-limit window rolled over during the sequence; rerun"
 }
 # One metered G1 update from its own address, as g1_cost, whose own request
 # line must show the update label $1. A rate-limited or degraded request
@@ -470,11 +476,17 @@ for i in {1..3}; do
   g1_register "4.3.2.$i" "&url=http://cache$i.example.net/"
 done
 g1_refusal 4.3.2.4 subnet 'ip:full url:full'
-# The fifth update in one group is limited even from a fresh address.
-g1_register 4.3.2.5 ''
-deadline=$((SECONDS + 5))
-until grep -F '"net":"gnutella"' "$log" | grep -F '"outcome":"rate_limited"' >/dev/null; do
-  ((SECONDS < deadline)) || fail "G1 group limiter"
+# The fifth update in one group is limited even from a fresh address: it reads
+# nothing, which an admitted update never does. The response proves it; the
+# log line follows when it is flushed.
+limited="$(grep -F '"net":"gnutella"' "$log" | grep -cF '"outcome":"rate_limited"' || true)"
+headers="$(g1_cost 4.3.2.5 '')"
+g1_same_window "G1 group limiter"
+[ "$(g1_reads "$headers")" = 0 ] && [ "$(g1_writes "$headers")" = 0 ] \
+  || fail "G1 group limiter: the fifth update from one /24 was not refused: $headers"
+deadline=$((SECONDS + 15))
+until [ "$(grep -F '"net":"gnutella"' "$log" | grep -cF '"outcome":"rate_limited"' || true)" -gt "$limited" ]; do
+  ((SECONDS < deadline)) || fail "G1 group limiter: no rate_limited line"
   sleep 0.1
 done
 
@@ -644,10 +656,10 @@ g1_measure 'ip:race' 4.50.1.202 '' -H 'X-Test-Stale-Room: 1'
 [ "$(g1_reads "$headers")" -ge 22 ] || fail "G1 lost race in a /24 did not scan it twice: $headers"
 [ "$(g1_reads "$headers")" -le 40 ] || fail "G1 lost race in a /24 reads too much: $headers"
 echo "integration: concentrated /24 refusal at the guard $(grep -i '^X-Test-Reads:' <<<"$headers")"
-# An update that also carries a URL the full pool refuses reads the URL's
-# own lookups on top of the host's: its same-host rows, the dead-URL record,
-# the caches counter and the submitting group's entries. This is the combined
-# refusal the ADR's crowded-/24 estimate uses. It is the fourth update from
+# An update that also carries a URL the full pool refuses adds the URL's own
+# reads to the host's: here one, the caches counter, since the host is new
+# and the pool is full. The ADR's crowded-/24 estimate allows 7 for the URL,
+# its worst path. It is the fourth update from
 # this /24, the last the group's four a minute allow.
 g1_measure 'ip:full url:full' 4.50.1.203 '&url=http://combined.example.net/'
 [ "$(g1_writes "$headers")" = 0 ] || fail "G1 combined refusal in a /24 wrote: $headers"
@@ -716,9 +728,10 @@ done
 await_count '"rate_limit":"unavailable"' 4
 limited="$(grep -F '"net":"gnutella"' "$log" | grep -cF '"outcome":"rate_limited"' || true)"
 headers="$(g1_cost 4.90.1.5 '' "${no_update_limiter[@]}")"
+g1_same_window "G1 group limit without the address limiter"
 [ "$(g1_reads "$headers")" = 0 ] && [ "$(g1_writes "$headers")" = 0 ] \
   || fail "G1 update past the group limit was not refused: $headers"
-deadline=$((SECONDS + 5))
+deadline=$((SECONDS + 15))
 until [ "$(grep -F '"net":"gnutella"' "$log" | grep -cF '"outcome":"rate_limited"' || true)" -gt "$limited" ]; do
   ((SECONDS < deadline)) || fail "G1 group limit did not hold without the address limiter"
   sleep 0.1
@@ -748,6 +761,10 @@ grep -Fq '"host": 0' <<<"$caps" && grep -Fq '"url": 0' <<<"$caps" || fail "G1 mi
 # The runbook's repair (docs/operations.md): put the rows back at their caps,
 # 12 pending hosts and 24 caches, never at zero. The real pool is smaller, so
 # the counters overstate and the guard must refuse until a run recounts them.
+# Free two cache slots first, so the caches half overstates too.
+g1_sql "DELETE FROM caches WHERE url IN (SELECT url FROM caches ORDER BY url LIMIT 2)" >/dev/null
+[ "$(g1_sql "SELECT count(*) AS n FROM caches" | grep -o '"n": [0-9]*' | cut -d' ' -f2)" -lt 24 ] \
+  || fail "G1 repair fixture: the caches pool should be below its cap"
 g1_sql "INSERT INTO counts (k, n) VALUES ('hubs_unverified', 12), ('caches', 24)" >/dev/null
 live="$(g1_counts | sed -n 's/.*hubs_live=\([0-9]*\).*/\1/p')"
 [ -n "$live" ] && [ "$live" -lt 64 ] || fail "G1 repair fixture: hubs_live should be below its cap: $(g1_counts)"
@@ -770,9 +787,17 @@ truth="$(g1_sql "SELECT 'caches=' || (SELECT count(*) FROM caches)
   || ' hubs_live=' || (SELECT count(*) FROM hubs WHERE $g1_active)
   || ' hubs_unverified=' || (SELECT count(*) FROM hubs WHERE $g1_active AND $g1_pending) AS c" |
   grep -o '"c": "[^"]*"' | cut -d'"' -f4)"
-[ "$truth" != "$repaired" ] || fail "G1 repair fixture: the true counts equal the restored ones: $truth"
+case "$truth" in caches=24\ *) fail "G1 repair fixture: caches was not recounted: $truth" ;; esac
+case "$truth" in *hubs_unverified=12) fail "G1 repair fixture: hubs_unverified was not recounted: $truth" ;; esac
 g1_expect_counts "after the run that recounts them" "$truth"
+# Admission works again once the counters are true.
+before="$(g1_label_count ip:inserted)"
 g1_register 4.73.1.1 ''
+deadline=$((SECONDS + 15))
+until [ "$(g1_label_count ip:inserted)" -gt "$before" ]; do
+  ((SECONDS < deadline)) || fail "G1 admission after the recount was not inserted"
+  sleep 0.1
+done
 if grep -F '"net":"gnutella"' "$log" | grep -F '"outcome":"degraded"' >/dev/null; then
   fail "degraded G1 request"
 fi
