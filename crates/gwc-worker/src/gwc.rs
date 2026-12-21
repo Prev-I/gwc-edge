@@ -187,8 +187,9 @@ async fn get_lines(
 /// 4. `stale`: the stale stored snapshot, if the live read failed;
 /// 5. `fallback`: the last copy in memory, or an empty snapshot.
 ///
-/// A copy made while a D1 call failed is kept only `memo::ERROR_TTL`, and
-/// replies served from it stay degraded until D1 is tried again.
+/// A copy made after a failed `Probe::run` call (steps 4 and 5) is kept only
+/// `memo::ERROR_TTL`, and replies served from it stay degraded until D1 is
+/// tried again. A failed write-back in step 3 does not count (ADR-0030).
 ///
 /// A get never fails: the reply still carries the self line.
 async fn hostfile(
@@ -202,8 +203,9 @@ async fn hostfile(
     }
     memo::lease_hostfile(g1, now);
     if let Ok((snap, ttl, source)) = load_hostfile(env, now, probe, g1).await {
-        // A copy produced while a D1 call failed (write-back, or the stale
-        // path) is kept only until D1 is tried again.
+        // A copy produced after a failed `Probe::run` call (the stale path)
+        // is kept only until D1 is tried again. A failed write-back goes
+        // through `try_run` and leaves the probe unfailed (ADR-0030).
         let degraded = probe.failed();
         let ttl = if degraded { memo::ERROR_TTL } else { ttl };
         (

@@ -75,7 +75,8 @@ every push to `main`, and when started by hand (ADR-0025).
   exceptions, and log their own failures). The first failure switches the
   request to degraded mode: no further D1 access, and a reply that is still
   protocol-correct (ADR-0007). A write the reply does not depend on (the
-  snapshot write-back) uses `Probe::try_run`: logged and counted, not degrading.
+  snapshot write-back) uses `Probe::try_run`: logged and counted, not
+  degrading (ADR-0030).
 - **Exactly one `console_log!` line per request** (`gwc_core::log::RequestLine`),
   on every path, and never the requester's IP. D1 errors add one error-level
   line by statement name (ADR-0009).

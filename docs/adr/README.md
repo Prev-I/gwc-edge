@@ -16,7 +16,7 @@ number either way, and from then on the rule above applies.
 | [0004](0004-sampled-request-counters.md) | Request counters are sampled, 1 in 8 |
 | [0005](0005-rate-limiting-binding.md) | Rate limiting uses the Workers Rate Limiting binding |
 | [0006](0006-capacity-caps-and-who-may-enter.md) | Capacity caps, and what may enter `hubs` (amended by 0011 and 0012) |
-| [0007](0007-degraded-mode.md) | Degraded mode: the protocol minimum, no further D1 access |
+| [0007](0007-degraded-mode.md) | Degraded mode: the protocol minimum, no further D1 access (amended by 0030) |
 | [0008](0008-landing-page-and-non-protocol-routes.md) | Landing page, robots, methods, alias hosts (amended by 0024) |
 | [0009](0009-one-log-line-per-request.md) | One structured log line per request |
 | [0010](0010-the-write-path.md) | The write path: what an update stores (partly superseded by 0011) |
@@ -38,3 +38,4 @@ number either way, and from then on the rule above applies.
 | [0026](0026-start-up-dominates-cpu-time.md) | Start-up dominates the Worker's CPU time; a 22 % smaller module (request URL split without `url`) did not measurably lower it; the module keeps a byte budget (qualifies the 10 ms budget) |
 | [0027](0027-seeding-from-the-known-caches.md) | Without a named source, seeding asks the known caches in order and adds them all before the source's own list (amends 0016) |
 | [0028](0028-classic-gnutella.md) | Proposed opt-in HTTP Gnutella support with a separate database and schedule |
+| [0030](0030-snapshot-write-back-does-not-degrade.md) | A failed snapshot write-back is logged and counted as a D1 error, but does not degrade the reply (amends 0007) |

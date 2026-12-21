@@ -1,6 +1,8 @@
 # ADR-0007: Degraded mode: the protocol minimum, no further D1 access
 
-**Status:** accepted, 2026-10-23.
+**Status:** accepted, 2026-10-23. Amended by ADR-0030 (2026-12-21): a
+failed snapshot write-back is logged and counted but does not degrade the
+reply.
 
 ## Context
 D1 fails on errors, timeouts and, for the rest of the UTC day, on an exhausted
