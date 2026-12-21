@@ -168,8 +168,9 @@ every deploy.
   less than 30 minutes ago writes nothing (`update::COALESCE`), and a reply
   lists at most one hub per /24 and four per /16 (ADR-0010, ADR-0011,
   `docs/protocol.md`).
-- **Rate limiting fails open** (ADR-0005): when the binding is missing or
-  fails, the request is allowed and logged `rate_limit: "unavailable"`. A
+- **Rate limiting fails open** (ADR-0005): a binding that is missing or
+  fails does not refuse, and the request is logged `rate_limit:
+  "unavailable"`. On G1 the other limiter can still refuse it (ADR-0028). A
   limited request still gets a successful protocol reply, without data
   (ADR-0002).
 - **Advertising is opt-in** (ADR-0021): `ADVERTISE` stays `"off"` in the
