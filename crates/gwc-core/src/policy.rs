@@ -130,19 +130,21 @@ mod tests {
     #[test]
     fn two_limits_combine_so_that_a_failed_binding_never_hides_a_reached_one() {
         use Admission::{Allowed, Limited, Unchecked};
-        let all = [Allowed, Limited, Unchecked];
-        for a in all {
-            for b in all {
-                let want = if a == Limited || b == Limited {
-                    Limited
-                } else if a == Unchecked || b == Unchecked {
-                    Unchecked
-                } else {
-                    Allowed
-                };
-                assert_eq!(a.both(b), want, "{a:?} with {b:?}");
-                assert_eq!(a.both(b), b.both(a), "order of {a:?} and {b:?}");
-            }
+        // (address limit, group limit, result), written out in full: a
+        // limit reached always wins, an unchecked one marks the request next.
+        let table = [
+            (Allowed, Allowed, Allowed),
+            (Allowed, Limited, Limited),
+            (Allowed, Unchecked, Unchecked),
+            (Limited, Allowed, Limited),
+            (Limited, Limited, Limited),
+            (Limited, Unchecked, Limited),
+            (Unchecked, Allowed, Unchecked),
+            (Unchecked, Limited, Limited),
+            (Unchecked, Unchecked, Unchecked),
+        ];
+        for (address, group, want) in table {
+            assert_eq!(address.both(group), want, "{address:?} with {group:?}");
         }
     }
 
