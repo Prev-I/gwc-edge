@@ -107,3 +107,18 @@ test("G1 requires a distinct database and gets its own schedule", () => {
   assert.equal(config.d1_databases[1].binding, "G1_DB");
   assert.equal(config.d1_databases[1].database_id, g1DatabaseId);
 });
+
+test("the G1 group limiter is bound with G1 and only then", () => {
+  const template = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
+  const base = { canonicalUrl: "http://gwc.example.net/", databaseId: ID };
+  const names = (config) => config.ratelimits.map((r) => r.name);
+  const without = JSON.parse(render(template, base));
+  assert.deepEqual(names(without), ["GET_LIMITER", "UPDATE_LIMITER"]);
+  const withG1 = JSON.parse(render(template, { ...base, g1DatabaseId: "1" + ID.slice(1) }));
+  assert.deepEqual(names(withG1), ["GET_LIMITER", "UPDATE_LIMITER", "G1_GROUP_LIMITER"]);
+  const group = withG1.ratelimits.find((r) => r.name === "G1_GROUP_LIMITER");
+  assert.deepEqual(group, { name: "G1_GROUP_LIMITER", namespace_id: "4803", simple: { limit: 4, period: 60 } });
+  // The address limiters are untouched by G1, and the namespace ids stay distinct.
+  assert.deepEqual(withG1.ratelimits.slice(0, 2), without.ratelimits);
+  assert.equal(new Set(withG1.ratelimits.map((r) => r.namespace_id)).size, 3);
+});
