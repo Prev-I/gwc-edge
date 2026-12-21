@@ -58,6 +58,24 @@ impl RateKind {
     }
 }
 
+/// Source prefix used to limit G1 registrations. IPv4 groups end with a
+/// dot so the prefix also matches canonical host strings at a /24 boundary.
+/// IPv6 cache submitters share a /48. Invalid addresses share one bucket.
+#[must_use]
+pub fn registration_group(source: &str) -> String {
+    match source.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
+        Ok(IpAddr::V4(ip)) => {
+            let [a, b, c, _] = ip.octets();
+            format!("{a}.{b}.{c}.")
+        }
+        Ok(IpAddr::V6(ip)) => {
+            let [a, b, c, ..] = ip.segments();
+            format!("{a:x}:{b:x}:{c:x}::/48")
+        }
+        Err(_) => "unknown".into(),
+    }
+}
+
 /// Rate-limit key for a source address. IPv6 sources are grouped by /64, the
 /// smallest block one subscriber is normally given, so rotating addresses
 /// within it does not multiply the allowance. An unparsable source shares one
@@ -83,6 +101,27 @@ pub fn rate_key(source: &str, kind: RateKind) -> String {
 mod tests {
     use super::*;
     use crate::query::parse;
+
+    #[test]
+    fn registration_group_never_keeps_the_full_source_address() {
+        assert_eq!(registration_group("4.2.2.1"), "4.2.2.");
+        assert_eq!(registration_group("::ffff:4.2.2.5"), "4.2.2.");
+        assert_ne!(
+            registration_group("4.2.2.1"),
+            registration_group("4.2.20.1")
+        );
+        assert_eq!(registration_group("2600::1"), registration_group("2600::2"));
+        assert_eq!(
+            registration_group("2600::1"),
+            registration_group("2600:0:0:1::1")
+        );
+        assert_eq!(registration_group("2600::1"), "2600:0:0::/48");
+        assert_ne!(
+            registration_group("2600::1"),
+            registration_group("2600:0:1::1")
+        );
+        assert_eq!(registration_group(""), "unknown");
+    }
 
     #[test]
     fn default_denylist_has_crux() {

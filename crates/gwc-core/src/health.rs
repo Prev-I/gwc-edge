@@ -51,6 +51,13 @@ impl HealthCounters {
         })
     }
 
+    /// Keep the two-row per-isolate flush budget across both databases.
+    /// Flushing one network never consumes the other network's counts.
+    pub fn take_due_sharing(&mut self, now: u64, other: &Self) -> Option<Flush> {
+        self.last_flush = self.last_flush.max(other.last_flush);
+        self.take_due(now)
+    }
+
     /// Give back the counts of a failed flush.
     pub fn restore(&mut self, flush: Flush) {
         self.d1_errors += flush.d1_errors;
@@ -63,6 +70,29 @@ mod tests {
     use super::*;
 
     const T: u64 = 1_792_744_200;
+
+    #[test]
+    fn networks_share_the_flush_interval_but_keep_their_counts() {
+        let mut g1 = HealthCounters::default();
+        let mut g2 = HealthCounters::default();
+        g1.d1_error();
+        g2.degraded();
+        assert_eq!(
+            g1.take_due_sharing(T, &g2),
+            Some(Flush {
+                d1_errors: 1,
+                degraded: 0
+            })
+        );
+        assert_eq!(g2.take_due_sharing(T + 1, &g1), None);
+        assert_eq!(
+            g2.take_due_sharing(T + FLUSH_INTERVAL, &g1),
+            Some(Flush {
+                d1_errors: 0,
+                degraded: 1
+            })
+        );
+    }
 
     #[test]
     fn nothing_flushed_when_zero() {

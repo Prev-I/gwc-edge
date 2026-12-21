@@ -12,6 +12,8 @@
 #        GWC_CANONICAL_URL=... scripts/deploy.sh --dry-run   (render and bundle only)
 # Any other argument is refused, so a mistyped --dry-run never deploys.
 # Env:   GWC_CANONICAL_URL      required: the URL clients will store
+#        GWC_G1_DATABASE_ID    optional: distinct, pre-created G1 database
+#                               enables G1 and its schedule (ADR-0028)
 #        GWC_ADVERTISE         optional: on lets the cron advertise this cache
 #                               to verified caches (ADR-0021); default off
 #        CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
@@ -36,9 +38,11 @@ name="$(d1_name)"
 # Never reuse an earlier render (a dry run's placeholder id, say).
 render() {
   rm -f "$out"
+  local g1=()
+  if [ -n "${GWC_G1_DATABASE_ID:-}" ]; then g1=(--g1-database-id "$GWC_G1_DATABASE_ID"); fi
   node scripts/render-config.mjs wrangler.jsonc "$out" \
     --canonical-url "$canonical" --database-id "$1" \
-    --advertise "${GWC_ADVERTISE:-off}"
+    --advertise "${GWC_ADVERTISE:-off}" "${g1[@]}"
   [ -s "$out" ] || { echo "deploy: $out was not rendered" >&2; exit 1; }
 }
 
@@ -47,6 +51,15 @@ if ((dry_run)); then
   wrangler deploy --dry-run -c "$out" --outdir target/wrangler-dist
   echo "deploy: dry run ok ($out)"
   exit 0
+fi
+
+# Check the optional binding before creating or migrating either database.
+if [ -n "${GWC_G1_DATABASE_ID:-}" ]; then
+  g1_id="$(d1_id "$name-g1")"
+  if [ "$g1_id" != "$GWC_G1_DATABASE_ID" ]; then
+    echo "deploy: GWC_G1_DATABASE_ID must identify $name-g1" >&2
+    exit 1
+  fi
 fi
 
 # 1. The database, by name: created on the first deploy only.
@@ -66,6 +79,9 @@ render "$id"
 
 # 2. Migrations first: a new build may read a column the old schema lacks.
 wrangler d1 migrations apply DB --remote -c "$out"
+if [ -n "${GWC_G1_DATABASE_ID:-}" ]; then
+  wrangler d1 migrations apply G1_DB --remote -c "$out"
+fi
 
 # 3. The Worker, its cron trigger and its Custom Domain.
 wrangler deploy -c "$out"

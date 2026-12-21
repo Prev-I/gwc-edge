@@ -75,6 +75,18 @@ impl LeakReport {
     /// The `cron_leaks` log line, open times sorted.
     #[must_use]
     pub fn to_json(&self) -> String {
+        self.line().to_string()
+    }
+
+    /// Attach the verifier's network to its socket report.
+    #[must_use]
+    pub fn to_json_for(&self, network: &str) -> String {
+        let mut line = self.line();
+        line["net"] = network.into();
+        line.to_string()
+    }
+
+    fn line(&self) -> serde_json::Value {
         let mut open_ms = self.open_ms.clone();
         open_ms.sort_unstable();
         serde_json::json!({
@@ -86,7 +98,6 @@ impl LeakReport {
             "unsettled": self.unsettled,
             "waited_ms": self.waited_ms,
         })
-        .to_string()
     }
 }
 
@@ -179,7 +190,7 @@ impl Class {
         Class::Candidate,
     ];
 
-    /// Handshakes reserved for the class in each run, of
+    /// Handshakes reserved for the class in each G2 run, of
     /// [`HANDSHAKES_PER_RUN`]: a flood in one class cannot starve the others.
     #[must_use]
     pub fn reserved(self) -> usize {
@@ -203,15 +214,28 @@ impl Class {
     }
 }
 
-/// Pick up to `n` items from the four class queues (each already in its own
+/// Pick up to `n` G2 items from the four class queues (each already in its own
 /// order): each class's reservation first, then the unused share in class
 /// order.
 #[must_use]
 pub fn pick<T>(queues: [Vec<T>; 4], n: usize) -> Vec<(Class, T)> {
+    pick_for(queues, n, false)
+}
+
+/// Pick up to `n` hosts using the selected network's reservations.
+/// G1 reserves enough rechecks to revisit a full batch of 12 admissions
+/// when due, even under sustained churn (ADR-0028).
+#[must_use]
+pub fn pick_for<T>(queues: [Vec<T>; 4], n: usize, g1: bool) -> Vec<(Class, T)> {
+    let reserved = if g1 {
+        [2, 12, 2, 0] // New, Recheck, Returning, Candidate (G1 ignores peer hints).
+    } else {
+        Class::ALL.map(Class::reserved)
+    };
     let mut rest: Vec<std::vec::IntoIter<T>> = queues.into_iter().map(Vec::into_iter).collect();
     let mut picked = Vec::with_capacity(n);
-    for (class, queue) in Class::ALL.into_iter().zip(rest.iter_mut()) {
-        let room = n.saturating_sub(picked.len()).min(class.reserved());
+    for ((class, queue), share) in Class::ALL.into_iter().zip(&mut rest).zip(reserved) {
+        let room = n.saturating_sub(picked.len()).min(share);
         picked.extend(queue.by_ref().take(room).map(|t| (class, t)));
     }
     for (class, queue) in Class::ALL.into_iter().zip(rest.iter_mut()) {
@@ -445,6 +469,49 @@ mod tests {
         assert_eq!(pick([vec![1], vec![2], vec![3], vec![4]], 2).len(), 2);
     }
 
+    #[test]
+    fn g1_churn_keeps_healthy_hosts_inside_the_listing_window() {
+        use crate::snapshot::LIST_WINDOW;
+        use crate::update::{G1_HOSTS, G1_PENDING};
+
+        // Fill in batches of 12, then keep all pending slots busy with new
+        // failures. Established hosts pass every check but never refresh.
+        let tick = 10 * 60;
+        let established = G1_HOSTS - G1_PENDING;
+        let mut seen: Vec<_> = (0..established).map(|i| (i / G1_PENDING) * tick).collect();
+        for run in established.div_ceil(G1_PENDING)..=40 {
+            let now = run * tick;
+            let mut due: Vec<_> = (0..seen.len())
+                .filter(|&i| now - seen[i] >= RECHECK)
+                .collect();
+            due.sort_by_key(|&i| seen[i]);
+            due.truncate(HANDSHAKES_PER_RUN);
+            let new = vec![0; usize::try_from(G1_PENDING).unwrap()];
+            let picked = pick_for([new, due, vec![], vec![]], HANDSHAKES_PER_RUN, true);
+            assert!(picked.len() <= HANDSHAKES_PER_RUN);
+            assert!(picked.iter().any(|(class, _)| *class == Class::New));
+            for (class, i) in picked {
+                if class == Class::Recheck {
+                    seen[i] = now;
+                }
+            }
+            assert!(seen.iter().all(|&t| now - t < LIST_WINDOW), "run {run}");
+        }
+    }
+
+    #[test]
+    fn g1_keeps_places_for_both_admission_queues_when_rechecks_are_full() {
+        let picked = pick_for(
+            [vec![0; 6], vec![1; 16], vec![2; 6], vec![]],
+            HANDSHAKES_PER_RUN,
+            true,
+        );
+        let count = |c| picked.iter().filter(|(class, _)| *class == c).count();
+        assert_eq!(count(Class::New), 2);
+        assert_eq!(count(Class::Recheck), 12);
+        assert_eq!(count(Class::Returning), 2);
+    }
+
     fn row<'a>(status: &'a str, source: &'a str, failures: u64) -> Checked<'a> {
         Checked {
             status,
@@ -600,6 +667,13 @@ mod tests {
 
     fn leak_line(r: &LeakReport) -> serde_json::Value {
         serde_json::from_str(&r.to_json()).unwrap()
+    }
+
+    #[test]
+    fn leak_reports_identify_the_verifier() {
+        let json = LeakReport::default().to_json_for("gnutella");
+        let line: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(line["net"], "gnutella");
     }
 
     #[test]

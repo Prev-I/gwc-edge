@@ -164,7 +164,7 @@ done
 # wrangler.jsonc, reached on the local port, after one cron run (a hostfile
 # served without one makes /healthz report the cron as never run).
 cron_code="$(curl "${curl_opts[@]}" --max-time 30 -o /dev/null -w '%{http_code}' \
-  "http://127.0.0.1:$port/cdn-cgi/local/scheduled" || true)"
+  "http://127.0.0.1:$port/cdn-cgi/local/scheduled?cron=*/10+*+*+*+*" || true)"
 [ "$cron_code" = 200 ] || fail "cron trigger answered $cron_code"
 canonical="$(grep -o '"CANONICAL_URL": "[^"]*"' wrangler.jsonc | cut -d'"' -f4)"
 host="$(sed -E 's#^http://([^/:]+).*#\1#' <<<"$canonical")"

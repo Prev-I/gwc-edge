@@ -2,13 +2,13 @@
 //! `OK` (ADR-0002); this module decides, part by part, what is written.
 //!
 //! - `ip=`: stored only from the hub's own address (`CF-Connecting-IP` equal
-//!   to the claimed IP, ADR-0006), only for Gnutella2, only if public with a
+//!   to the claimed IP, ADR-0006), only if public with a
 //!   port of 1024 or more. It is stored `unverified` and served only after
 //!   the cron's first successful handshake (ADR-0011): the address proves the
-//!   IP, only a handshake proves a G2 hub listens on the port. The update
+//!   IP, only a handshake proves a hub listens on the port. The update
 //!   path creates or demotes rows; only the cron promotes them.
 //! - `url=`: a third cache, stored as `pending` until the cron has pinged it.
-//! - Writes are bounded by caps read from the `counts` table, and any row
+//! - Both pools use `counts`. G1 rechecks its caps at admission. Any row
 //!   refreshed less than [`COALESCE`] ago is not written, whatever its status
 //!   or port.
 
@@ -16,7 +16,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 
 use crate::addr::{self, AddrError};
 use crate::cache_url::{self, CacheUrl, UrlError};
-use crate::query::{Net, Query};
+use crate::query::Query;
 use crate::verify::dead_cache_floor;
 
 /// A hub refreshing sooner than this after its last refresh writes nothing.
@@ -32,6 +32,19 @@ pub const MAX_UNVERIFIED: u64 = 150;
 
 /// Most cache rows kept.
 pub const MAX_CACHES: u64 = 50;
+
+/// G1 active hosts, including slots reserved for post-backoff checks (ADR-0028).
+pub const G1_HOSTS: u64 = 64;
+/// G1 hosts awaiting a first or returning check, within [`G1_HOSTS`].
+pub const G1_PENDING: u64 = 12;
+/// Failed G1 hosts retained for backoff outside the active pool.
+pub const G1_DEAD: u64 = 128;
+/// Maximum active G1 registrations from one IPv4 /24.
+pub const G1_HOSTS_PER_24: u64 = 2;
+/// G1 cache URLs across all verification states.
+pub const G1_CACHES: u64 = 24;
+/// URLs admitted per submitting /24 (IPv6 /48), across cache hostnames.
+pub const G1_CACHES_PER_GROUP: u64 = 3;
 
 /// Most cache URLs kept per host.
 pub const MAX_PER_DOMAIN: usize = 3;
@@ -151,7 +164,7 @@ pub fn ip_claim(q: &Query, source: &str, now: u64) -> Option<Result<HubClaim, Ip
 }
 
 fn claim_hub(q: &Query, raw: &str, source: &str, now: u64) -> Result<HubClaim, IpDecline> {
-    if q.net != Net::Gnutella2 {
+    if !q.net.served() {
         return Err(IpDecline::NotGnutella2);
     }
     let hub = addr::parse_hub(raw).map_err(|e| match e {
@@ -179,7 +192,7 @@ fn claim_hub(q: &Query, raw: &str, source: &str, now: u64) -> Result<HubClaim, I
 #[must_use]
 pub fn url_claim(q: &Query, canonical: &CacheUrl) -> Option<Result<CacheUrl, UrlDecline>> {
     let raw = q.url.as_deref()?;
-    if q.net != Net::Gnutella2 {
+    if !q.net.served() {
         return Some(Err(UrlDecline::NotGnutella2));
     }
     Some(match cache_url::normalize(raw) {
@@ -225,8 +238,9 @@ pub enum HubPlan {
     /// `counts.hubs_unverified - 1`: it leaves the candidates' cap.
     Requeue { was_try_hubs: bool },
     /// A `dead` row past its backoff: the claim's port and fields and
-    /// `last_seen = now`, which queues it for a check; it stays `dead`, out
-    /// of the cap, with its failures, until a handshake succeeds (ADR-0012).
+    /// `last_seen = now` queue it for a check. It stays `dead` and keeps its
+    /// failures until a handshake succeeds. G2 leaves it outside the live cap
+    /// (ADR-0012). G1 reserves an active and a pending slot (ADR-0028).
     Reregister,
     /// A `dead` row still within its backoff: nothing to write.
     BackingOff,
@@ -239,6 +253,13 @@ pub enum HubPlan {
 }
 
 impl HubPlan {
+    /// Only new and post-backoff G1 registrations need capacity. A port
+    /// change uses the listed host's recheck slot, even at the pending cap.
+    #[must_use]
+    pub fn needs_g1_slot(self) -> bool {
+        matches!(self, Self::Insert | Self::Reregister)
+    }
+
     /// Log label.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -523,6 +544,19 @@ mod tests {
             last_checked: None,
             failures: 0,
         }
+    }
+
+    #[test]
+    fn g1_only_admits_new_and_returning_hosts_into_the_pending_pool() {
+        assert!(HubPlan::Insert.needs_g1_slot());
+        assert!(HubPlan::Reregister.needs_g1_slot());
+        assert!(!HubPlan::Demote.needs_g1_slot());
+        assert!(
+            !HubPlan::Requeue {
+                was_try_hubs: false
+            }
+            .needs_g1_slot()
+        );
     }
 
     #[test]

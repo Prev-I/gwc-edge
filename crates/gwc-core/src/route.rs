@@ -45,6 +45,15 @@ pub fn has_gwc_params(query: &str) -> bool {
     form_urlencoded::parse(query.as_bytes()).any(|(k, _)| GWC_PARAMS.contains(&k.as_ref()))
 }
 
+/// Only an explicit G1 selection changes which dashboard a stats request reads.
+/// As for protocol requests, the first network parameter wins.
+#[must_use]
+pub fn classic_stats(query: &str) -> bool {
+    form_urlencoded::parse(query.as_bytes())
+        .find(|(k, _)| k == "net")
+        .is_some_and(|(_, v)| v.eq_ignore_ascii_case("gnutella"))
+}
+
 /// Route a request. `host` is the `Host` header (with any port), `path` and
 /// `query` are as received (query without `?`).
 ///
@@ -113,6 +122,14 @@ mod tests {
 
     const HOST: &str = "gwc.example.org";
     const SHAREAZA: &str = "get=1&hostfile=1&net=gnutella2&ping=1&pv=4&client=RAZA2.7.10.6";
+
+    #[test]
+    fn classic_stats_require_an_explicit_network() {
+        assert!(classic_stats("x=1&net=GNUTELLA"));
+        for q in ["", "net=", "net=gnutella2", "net=other&net=gnutella"] {
+            assert!(!classic_stats(q));
+        }
+    }
 
     #[test]
     fn no_gwc_params_is_landing() {

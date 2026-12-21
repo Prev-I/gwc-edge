@@ -10,10 +10,11 @@ mod pages;
 mod probe;
 mod store;
 
-use gwc_core::config::Config;
+use gwc_core::config::{Config, G1_CRON, G2_CRON};
 use gwc_core::counters::{self, Key, Kind, SAMPLE_K};
 use gwc_core::health::Flush;
 use gwc_core::log::{Outcome, RequestLine, route_kind};
+use gwc_core::query::Net;
 use gwc_core::request_url::{self, RequestUrl};
 use gwc_core::route::{self, Route};
 use worker::{
@@ -176,6 +177,9 @@ async fn dispatch(
             Done::page(resp, route_kind::PAGE, outcome)
         }
         Route::Stats => {
+            if config.g1 && route::classic_stats(url.query.unwrap_or("")) {
+                probe.net = Some(Net::Gnutella);
+            }
             let (resp, outcome) = pages::stats(config, env, probe).await?;
             Done::page(resp, route_kind::STATS, outcome)
         }
@@ -238,7 +242,12 @@ fn finish(
     ctx: &Context,
     probe: &Probe,
 ) -> Result<Response> {
+    let g1 = probe.g1();
     let line = RequestLine {
+        net: probe.net.as_ref().map(|net| match net {
+            Net::Other(_) => "other",
+            _ => network(g1),
+        }),
         kind: &done.kind,
         client: &done.client,
         version: &done.version,
@@ -254,16 +263,18 @@ fn finish(
     };
     console_log!("{}", line.to_json());
     if done.outcome == Outcome::Degraded {
-        memo::with_health(gwc_core::health::HealthCounters::degraded);
+        memo::with_health(g1, gwc_core::health::HealthCounters::degraded);
     }
     // No further D1 access from a degraded request, whether D1 failed in
     // this request or the reply came from a copy remembered after a failure.
     if !probe.failed() && done.outcome != Outcome::Degraded {
         let sampled = done.count.filter(|_| counters::sampled(random_u32()));
-        let flush = memo::with_health(|h| h.take_due(now));
+        let flush = memo::with_health(g1, |h| {
+            memo::with_health(!g1, |other| h.take_due_sharing(now, other))
+        });
         if sampled.is_some() || flush.is_some() {
             let env = env.clone();
-            ctx.wait_until(record(env, now, sampled, flush));
+            ctx.wait_until(record(env, now, sampled, flush, g1));
         }
     }
     if method == route::Method::Head {
@@ -282,11 +293,11 @@ fn random_u32() -> u32 {
 
 /// After the response: the sampled request counter and any due health
 /// counts. Best-effort; health counts are given back if their write fails.
-async fn record(env: Env, now: u64, sampled: Option<Key>, flush: Option<Flush>) {
+async fn record(env: Env, now: u64, sampled: Option<Key>, flush: Option<Flush>, g1: bool) {
     let hour = counters::hour(now);
-    let Ok(db) = store::db(&env) else {
+    let Ok(db) = store::pool(&env, g1) else {
         if let Some(f) = flush {
-            memo::with_health(|h| h.restore(f));
+            memo::with_health(g1, |h| h.restore(f));
         }
         return;
     };
@@ -314,7 +325,7 @@ async fn record(env: Env, now: u64, sampled: Option<Key>, flush: Option<Flush>) 
                 "{}",
                 gwc_core::log::d1_error_line("health_flush", &e.to_string())
             );
-            memo::with_health(|h| h.restore(f));
+            memo::with_health(g1, |h| h.restore(f));
         }
     }
 }
@@ -328,13 +339,36 @@ fn text(body: &str) -> Result<Response> {
     Ok(Response::ok(body)?.with_headers(headers))
 }
 
+/// Bounded label for request and verifier logs.
+fn network(g1: bool) -> &'static str {
+    if g1 { "gnutella" } else { "gnutella2" }
+}
+
+fn cron_kind(g1: bool) -> &'static str {
+    if g1 { "cron_g1" } else { "cron" }
+}
+
 #[event(scheduled)]
-async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
-    if let Err(e) = cron::run(&env).await {
-        console_error!("{}", gwc_core::log::d1_error_line("cron", &e.to_string()));
+async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    let g1 = match event.cron().as_str() {
+        G2_CRON => false,
+        G1_CRON => true,
+        schedule => {
+            console_error!(
+                "{}",
+                serde_json::json!({"event": "unexpected_schedule", "cron": schedule})
+            );
+            return;
+        }
+    };
+    if let Err(e) = cron::run(&env, g1).await {
+        console_error!(
+            "{}",
+            gwc_core::log::d1_error_line(cron_kind(g1), &e.to_string())
+        );
         console_log!(
             "{}",
-            serde_json::json!({"kind": "cron", "event": "cron_failed", "error": e.to_string()})
+            serde_json::json!({"kind": cron_kind(g1), "net": network(g1), "event": "cron_failed", "error": e.to_string()})
         );
     }
 }

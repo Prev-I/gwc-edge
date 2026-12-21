@@ -5,13 +5,22 @@
 //! `docs/protocol.md` for the reconstruction this module implements.
 
 /// Network named by `net=`. A missing or empty `net` means Gnutella, the
-/// default network of GWC2 ("Extras: Using the Network Parameter"); only an
-/// explicit `net=gnutella2` is served.
+/// default network of GWC2 ("Extras: Using the Network Parameter").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Net {
+    /// Classic Gnutella, only after opting in with [`Query::with_g1`].
+    Gnutella,
     Gnutella2,
     /// Anything else, lowercased and truncated; answered politely, never served.
     Other(String),
+}
+
+impl Net {
+    /// Whether requests for this network can use a host and cache pool.
+    #[must_use]
+    pub fn served(&self) -> bool {
+        !matches!(self, Self::Other(_))
+    }
 }
 
 /// The requesting client, from `client=` and, if present, `version=`.
@@ -66,6 +75,15 @@ pub struct Query {
 }
 
 impl Query {
+    /// Enable the classic pool for Gnutella, including missing and empty network names.
+    #[must_use]
+    pub fn with_g1(mut self, enabled: bool) -> Self {
+        if enabled && matches!(&self.net, Net::Other(name) if name == DEFAULT_NET) {
+            self.net = Net::Gnutella;
+        }
+        self
+    }
+
     /// Whether this is an update (hub registration and/or cache submission).
     #[must_use]
     pub fn is_update(&self) -> bool {

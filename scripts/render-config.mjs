@@ -123,7 +123,7 @@ export function canonicalHost(url) {
   return host;
 }
 
-export function render(template, { canonicalUrl, databaseId, advertise = "off" }) {
+export function render(template, { canonicalUrl, databaseId, g1DatabaseId, advertise = "off" }) {
   const config = JSON.parse(stripJsonc(template));
   const host = canonicalHost(canonicalUrl);
   if (!/^[0-9a-f-]{36}$/.test(databaseId)) {
@@ -136,6 +136,22 @@ export function render(template, { canonicalUrl, databaseId, advertise = "off" }
   const db = config.d1_databases?.find((d) => d.binding === "DB");
   if (!db) throw new Error("no D1 binding named DB");
   db.database_id = databaseId;
+  if (g1DatabaseId) {
+    if (!/^[0-9a-f-]{36}$/.test(g1DatabaseId) || databaseId === g1DatabaseId) {
+      throw new Error("G1 needs a distinct D1 database id");
+    }
+    config.d1_databases.push({
+      ...db,
+      binding: "G1_DB",
+      database_name: db.database_name + "-g1",
+      database_id: g1DatabaseId,
+    });
+    config.ratelimits.push({
+      name: "G1_GROUP_LIMITER", namespace_id: "4803", simple: { limit: 4, period: 60 },
+    });
+    config.vars.G1 = "on";
+    config.triggers.crons.push("5,15,25,35,45,55 * * * *");
+  }
   config.routes = [{ pattern: host, custom_domain: true }];
   config.workers_dev = false;
   config.preview_urls = false;
@@ -154,6 +170,7 @@ function main(argv) {
   const text = render(readFileSync(input, "utf8"), {
     canonicalUrl: opt("--canonical-url"),
     databaseId: opt("--database-id"),
+    g1DatabaseId: rest.includes("--g1-database-id") ? opt("--g1-database-id") : undefined,
     ...(adv >= 0 ? { advertise: opt("--advertise") } : {}),
   });
   writeFileSync(output, text);

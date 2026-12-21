@@ -86,3 +86,24 @@ test("non-public names are refused as the Worker refuses them (shared vectors)",
     assert.equal(canonicalHost(`http://${host}/`), host);
   }
 });
+
+test("G1 requires a distinct database and gets its own schedule", () => {
+  const template = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
+  const base = { canonicalUrl: "http://gwc.example.net/", databaseId: ID };
+  assert.equal(JSON.parse(render(template, base)).d1_databases.length, 1);
+  assert.throws(() => render(template, { ...base, g1DatabaseId: ID }), /distinct/);
+  const g1DatabaseId = "1" + ID.slice(1);
+  const config = JSON.parse(render(template, { ...base, g1DatabaseId }));
+  assert.equal(config.vars.G1, "on");
+  assert.deepEqual(config.triggers.crons, ["*/10 * * * *", "5,15,25,35,45,55 * * * *"]);
+  // Compare the actual rendered triggers with the constants matched by scheduled().
+  const rust = readFileSync(new URL("../crates/gwc-core/src/config.rs", import.meta.url), "utf8");
+  const schedules = ["G2_CRON", "G1_CRON"].map((name) => {
+    const declaration = rust.match(new RegExp(`pub const ${name}: &str = "([^"]+)";`));
+    assert.ok(declaration, `missing Rust schedule ${name}`);
+    return declaration[1];
+  });
+  assert.deepEqual(config.triggers.crons, schedules);
+  assert.equal(config.d1_databases[1].binding, "G1_DB");
+  assert.equal(config.d1_databases[1].database_id, g1DatabaseId);
+});

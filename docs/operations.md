@@ -17,6 +17,41 @@ running it.
 `/stats` and `request_log` are the durable record. Workers Logs is the
 debugging channel: 7 days, at most 200,000 events a day on the Free plan.
 
+## Optional G1 monitoring
+
+When enabled ([ADR-0028](adr/0028-classic-gnutella.md)), use
+`GET /stats?net=gnutella` for the G1 verifier and hourly requests.
+It reads the same two documents from `G1_DB` under its own cache key.
+Before the first G1 run it returns 503. Plain `/stats`, the landing page
+and `/healthz` continue to describe the default database. With G1 off
+the stats handler ignores the selector.
+
+Filter parsed request logs, verification lines (`cron_hub`, `cron_cache`,
+`cron_trace` and `cron_leaks`) and run summaries by `net` (`gnutella`
+or `gnutella2`). Unsupported requests
+use `other`. Check `cron_g1` for G1 runs and `cron` for G2 runs. An
+`unexpected_schedule` error records the trigger and runs neither verifier.
+A disabled or invalid G1 configuration on a G1 trigger logs
+`cron_misconfigured`. A failed G1 run logs `cron_failed` with kind
+`cron_g1` and uses `cron_g1` for the associated error statement.
+`ip:full` and `url:full` indicate capacity refusals. `ip:race` and
+`url:race` mean the guarded write lost a race after the initial checks.
+
+Before enabling G1, record the busiest hour of a G2-only baseline week
+for each account metric below. Use these measured reserves in the
+[ADR-0028 switch-off rule](adr/0028-classic-gnutella.md#when-to-switch-g1-off).
+
+| Account metric | Daily quota | Peak hour reserve |
+|---|---:|---|
+| D1 rows read | 5,000,000 | Pending baseline |
+| D1 rows written | 100,000 | Pending baseline |
+| Worker requests | 100,000 | Pending baseline |
+
+Each UTC hour, add the last hour's usage times the hours remaining to
+usage since midnight. If any projection reaches its quota minus its
+reserve, unset `GWC_G1_DATABASE_ID` and redeploy. Check that the G1
+trigger is gone and G2 still passes the production smoke test.
+
 ## Logs
 
 Follow live:
@@ -34,6 +69,7 @@ In the dashboard: Workers & Pages → gwc-edge → Observability → Events. Fil
 | Field | Meaning |
 |---|---|
 | `kind` | GWC kinds as in `request_log` (`ping`, `hostfile`, `urlfile`, `update`, `other_net`, `limited`, `denied`, `error`), or a page kind (`page`, `stats`, `healthz`, `robots`, `redirect`, `method_not_allowed`, `not_found`, `config_error`, `internal_error`). |
+| `net` | Selected network on parsed requests, or `other` for unsupported networks. |
 | `client`, `version` | From the query; `-` when absent. |
 | `scheme` | `http` or `https`. |
 | `outcome` | `ok`, `rate_limited` (over a per-source limit: kind `limited`), `denied`, `degraded`, `malformed`. |
@@ -42,7 +78,7 @@ In the dashboard: Workers & Pages → gwc-edge → Observability → Events. Fil
 | `d1_ms` | Time spent waiting on D1. |
 | `cf_colo` | Cloudflare data centre. |
 | `snapshot` | For gets: where the hostfile came from (`memo`, `stored`, `live`, `stale`, `fallback`). |
-| `update` | For updates: what each part did, as labels, e.g. `ip:inserted url:domain_full`. `ip:` is `inserted` (stored `unverified`), `refreshed`, `demoted` (new port: back to `unverified`), `requeued` (an `unverified` hub queued again for the cron), `reregistered` (a `dead` hub queued for a new check after its backoff; still `dead`), `backoff` (a `dead` hub within its backoff: nothing written), `queued` (a `dead` hub already waiting for a check), `coalesced`, `full`, `error`, or a decline (`source_mismatch`, `not_public`, `bad_port`, `malformed`, `not_g2`); `url:` is `inserted`, `known`, `full`, `domain_full`, `dead` (the cron deleted it after failed pings in the last 48 h, ADR-0022), `error`, or a decline (`https`, `invalid`, `self`, `not_g2`). No address or URL. |
+| `update` | For updates: what each part did, as labels, e.g. `ip:inserted url:domain_full`. `ip:` is `inserted` (stored `unverified`), `refreshed`, `demoted` (new port: back to `unverified`), `requeued` (an `unverified` hub queued again for the cron), `reregistered` (a `dead` hub queued for a new check after its backoff; still `dead`), `backoff` (a `dead` hub within its backoff: nothing written), `queued` (a `dead` hub already waiting for a check), `coalesced`, `full`, `error`, or a decline (`source_mismatch`, `not_public`, `bad_port`, `malformed`, `not_g2`); `url:` is `inserted`, `known`, `full`, `domain_full`, `dead` (the cron deleted it after failed pings in the last 48 h, ADR-0022), `error`, or a decline (`https`, `invalid`, `self`, `not_g2`). On G1, either part can also report `race`. No address or URL. |
 
 No line carries the requester's address.
 

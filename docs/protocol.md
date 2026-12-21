@@ -202,7 +202,7 @@ Lines are matched by their first field, case-insensitively, in this order:
 | `i\|access\|period\|<s>` | Sets this cache's access period. | `DS:1670-1683` |
 | `i\|force\|remove` | **Removes the cache.** | `DS:1684-1693` |
 | `i\|update\|warning\|bad url` | **Removes the cache.** | `DS:1695-1705` |
-| `i\|networks\|…`, `i\|nets\|…` | The response fails if `gnutella2` is not listed. | `DS:1706-1749` |
+| `i\|networks\|…`, `i\|nets\|…` | The response fails unless the queried network is listed. | `DS:1706-1749` |
 | any other `i\|…` | Ignored, including `i\|error\|…` and `i\|update\|…`. | |
 | `PONG …` | Ignored on G2; on G1 the response fails. | `DS:1750-1757` |
 | a line containing `ERROR` | The response fails, unless the line also contains `Something Failed`. | `DS:1759-1770` |
@@ -353,6 +353,39 @@ A Shareaza hub accepting an incoming connection (`SN:636-702`, `SN:925-1257`):
   - Closing the connection after reading the reply only logs a dropped
     connection on the hub (`SN:267-278`).
   - The handshake times out after 45 s (`Set:303`).
+
+## Optional Gnutella prototype (ADR-0028)
+
+The rules below describe the default deployment. With `G1=on`, only
+`net=gnutella` (case insensitive), missing `net` and empty `net` change.
+They use a separate pool for both `ip=` and `url=`, with the same source,
+address, coalescing and URL checks. No G2 records cross over.
+
+- G1 gets return the requested `h|` and `u|` lines, then self
+  (`DS:1548-1578`). Shareaza omits `ping` on G1 (`DS:1427-1431`) and
+  rejects a pong (`DS:1641-1646`). Gnutonium sends `ping=1` with its get.
+  An explicit ping, alone or with a get, starts the response with
+  `i|pong|gwc-edge <version>|gnutella-gnutella2`. Gnutonium accepts both
+  `i|nets` and `i|pong`, but another verifier needs the pong. A get
+  without a ping has neither line. On G1, `support=1` adds a second
+  support line for `gnutella` (ADR-0024). Updates still get period then OK.
+- Send the 0.6 leaf handshake with `Accept: application/x-gnutella-packets`
+  (`SN:329,366-367`) and `Accept-Encoding: deflate` for gtk-gnutella.
+  Close before exchanging packets. Require an explicit `X-Ultrapeer: True`
+  or `X-Hub: True` (`SN:796-800`). A 200 means verified. A busy 503 with
+  that role means `alive_full`, as in Gnutonium 2.3.0. Reject the same
+  four non-capacity reasons as G2, contradictory roles, Foxy agents and
+  G2-only replies. If present, `Content-Type` must be the classic type
+  and `Accept` must include it.
+- Ping a submitted G1 cache with `ping=1&get=1&urlfile=1&net=gnutella`
+  and the usual client and version. Cachechu answers a bare ping in GWC1
+  format (ADR-0023). Require a v2 pong explicitly listing `gnutella`.
+  Accept `gnutella` as a complete token in any network field after
+  the name, whether joined by hyphens or by pipes in Cachechu's configured
+  order. A missing network list cannot distinguish a G2-only cache.
+  The G2 reader continues to check only the fourth field.
+- G1 updates also share a limit of four per minute per IPv4 /24 or
+  IPv6 /48 (ADR-0028). The per-address limit and update reply stay the same.
 
 ## What gwc-edge emits
 

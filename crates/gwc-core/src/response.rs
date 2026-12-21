@@ -18,7 +18,7 @@ use std::net::SocketAddrV4;
 use crate::cache_url::CacheUrl;
 use crate::query::{Net, Query};
 
-/// The one network this cache serves, named by the `support` line (ADR-0024).
+/// The G2 network named by the support line (ADR-0024), even with G1 enabled.
 /// Sharelin bans a cache whose reply lacks exactly `i|support|gnutella2`.
 pub const NETWORK: &str = "gnutella2";
 
@@ -87,6 +87,10 @@ impl Refusal {
 pub enum Line {
     /// `i|pong|gwc-edge <version>|gnutella2`
     Pong,
+    /// A requested G1 pong advertises both supported networks.
+    ClassicPong,
+    /// The additional G1 support line on an enabled G1 request.
+    ClassicSupport,
     /// `i|support|gnutella2`: the answer to `support=1` (ADR-0024).
     Support,
     /// `h|<ip>:<port>|<age>[|<cluster>|<leaves>|<vendor>|<uptime>|<leaf limit>]`
@@ -108,7 +112,9 @@ impl Line {
     #[must_use]
     pub fn render(&self) -> String {
         match self {
+            Line::ClassicPong => format!("i|pong|{}|gnutella-gnutella2", crate::product_id()),
             Line::Pong => format!("i|pong|{}|{NETWORKS}", crate::product_id()),
+            Line::ClassicSupport => "i|support|gnutella".into(),
             Line::Support => format!("i|support|{NETWORK}"),
             Line::Host(h) => h.render(),
             Line::Url(u) => format!("u|{}|{}", u.url, u.age.min(MAX_AGE)),
@@ -181,11 +187,9 @@ pub fn render(lines: &[Line]) -> String {
 ///   counts a `u|` line as success when the URL is already in its list
 ///   (`:138-140`, `:1573-1578`), and the cache it queried always is. Without
 ///   it an empty hostfile would get this cache removed after two queries.
-/// - Non-G2 networks get only that line: no hosts (we have none for G1) and
-///   no pong, which a G1 query treats as a failure (`:1641-1646`). An empty
-///   reply would get this cache removed for G2 as well, since removal deletes
-///   the whole entry.
-/// - The pong is sent only when asked for: on G2, or for a ping without a get.
+/// - Unsupported networks get only self on a get. An empty reply would
+///   lose the G2 entry too, since removal deletes the whole entry.
+/// - Send a requested pong on served networks and for a lone ping anywhere.
 /// - `support=1` adds `i|support|gnutella2` after the pong, on any network.
 /// - A rate-limited get is answered by calling this with no hosts and no
 ///   caches: Shareaza still counts it a success, and no D1 row is read.
@@ -200,21 +204,25 @@ pub fn get_reply(
     let g2 = q.net == Net::Gnutella2;
     let files = q.hostfile || q.urlfile;
     let mut lines = Vec::new();
-    // A pong on a G1 *get* is a failure to Shareaza (:1641-1646); a ping
-    // without a get, which Shareaza never sends, gets one on any network so
-    // no allowed client ever receives an empty body.
-    if q.ping && (g2 || !files) {
+    // Shareaza rejects a pong on G1 (:1641-1646) and never asks for one
+    // there (:1427-1431). Gnutonium and verifying caches explicitly do.
+    if q.ping && q.net == Net::Gnutella {
+        lines.push(Line::ClassicPong);
+    } else if q.ping && (g2 || !files) {
         lines.push(Line::Pong);
     }
     // What this cache serves, on any network, as Skulls answers it. Shareaza
     // never asks, and would ignore the line (ADR-0024).
     if q.support {
         lines.push(Line::Support);
+        if q.net == Net::Gnutella {
+            lines.push(Line::ClassicSupport);
+        }
     }
-    if g2 && q.hostfile {
+    if q.net.served() && q.hostfile {
         lines.extend(hosts.iter().cloned().map(Line::Host));
     }
-    if g2 && q.urlfile {
+    if q.net.served() && q.urlfile {
         lines.extend(
             caches
                 .iter()
@@ -696,5 +704,55 @@ mod tests {
         // The same reason must not remove us if it ever reached a get parser.
         assert_ne!(shareaza::get(&body, true, &[]), Outcome::Removed, "{body}");
         assert!(!body.contains("OK"));
+    }
+
+    #[test]
+    fn classic_get_is_opt_in_and_compatible_with_shareaza() {
+        let me = self_url();
+        let reply = |raw: &str, enabled| {
+            let q = crate::query::parse(raw).unwrap().with_g1(enabled);
+            let caches = [cache("http://other.example.org/", 10)];
+            render(&get_reply(&q, &[host(1)], &caches, &me))
+        };
+        let nium = "net=gnutella&get=1&spec=2&ping=1&client=NIUM&version=2.3.0";
+        let body = reply(nium, true);
+        assert_eq!(
+            body,
+            format!(
+                "i|pong|{}|gnutella-gnutella2\nh|8.8.4.4:6346|1\nu|http://other.example.org/|10\nu|http://gwc.example.org/|0\n",
+                crate::product_id()
+            )
+        );
+        // Another enabled cache must accept our answer to its own probe.
+        let probe = reply(&crate::ping::classic_query(), true);
+        assert_eq!(
+            crate::ping::Reader::body(200)
+                .for_g1(true)
+                .close(probe.as_bytes()),
+            Some(crate::product_id())
+        );
+        // DS:1641-1646 would reject this, but DS:1427-1431 never asks for it.
+        assert_eq!(shareaza::get(&body, false, &[&me.url]), Outcome::Failure);
+        for net in ["", "&net=", "&net=GnUtElLa"] {
+            let query = format!("get=1&hostfile=1&client=RAZA&version=2.7.10.6{net}");
+            assert_eq!(
+                shareaza::get(&reply(&query, true), false, &[&me.url]),
+                Outcome::Success
+            );
+            assert_eq!(
+                reply(&query, true),
+                "h|8.8.4.4:6346|1\nu|http://gwc.example.org/|0\n"
+            );
+        }
+        assert_eq!(reply(nium, false), "u|http://gwc.example.org/|0\n");
+        for net in ["gnutella2", "other"] {
+            let query = format!("get=1&ping=1&support=1&client=RAZA&net={net}");
+            assert_eq!(reply(&query, true), reply(&query, false));
+        }
+        assert_eq!(
+            reply("support=1&client=NIUM", true),
+            "i|support|gnutella2\ni|support|gnutella\n"
+        );
+        assert!(reply("ping=1&client=NIUM", true).ends_with("|gnutella-gnutella2\n"));
     }
 }

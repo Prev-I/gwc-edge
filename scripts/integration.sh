@@ -29,6 +29,8 @@ test_dial+=",4.2.6.1=127.0.0.1:$((fake_port + 2))"       # a leaf
 test_dial+=",4.2.7.1=127.0.0.1:$((fake_port + 4))"       # nothing listening
 test_dial+=",4.2.8.1=127.0.0.1:$((fake_port + 5))"       # never answers
 test_dial+=",4.2.9.1=127.0.0.1:$((fake_port + 6))"       # closes mid-header
+test_dial+=",4.8.1.1=127.0.0.1:$fake_port"               # G1 port change
+test_dial+=",4.4.2.1=127.0.0.1:$fake_port"               # G1 last-slot return
 test_dial+=",4.2.10.1=127.0.0.1:$fake_port"              # a dead seed that comes back
 # Caches that pong: dkac and ping.example.net are fetched (port 80), the
 # other is pinged over a socket (port 6348); a redirect is not followed.
@@ -58,7 +60,8 @@ test_dial+=",keepopen.example.net=127.0.0.1:$((fake_port + 15))"
 # The advertised URL, passed explicitly so the tests do not depend on the
 # value a deployer puts in wrangler.jsonc.
 self_url="http://gwc.example.org/"
-state="$(mktemp -d)"   # isolated D1 state: never touches .wrangler/state
+state_root="$(mktemp -d)"   # isolated D1 state: never touches .wrangler/state
+state="$state_root"
 # The degraded Worker's own state: rate-limiter counts would otherwise carry
 # over between runs in .wrangler/state.
 degraded_state="$(mktemp -d)"
@@ -67,11 +70,13 @@ degraded_log="$(mktemp)"
 pid=""
 degraded_pid=""
 fake_pid=""
+g1_config=""
 cleanup() {
   for p in "$pid" "$degraded_pid" "$fake_pid"; do
     [ -n "$p" ] && { kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; }
   done
-  rm -rf "$log" "$degraded_log" "$state" "$degraded_state" "${seed_state:-}"
+  if [ -n "$g1_config" ]; then rm -f "$g1_config"; fi
+  rm -rf "$log" "$degraded_log" "$state_root" "$degraded_state" "${seed_state:-}"
 }
 trap cleanup EXIT
 curl_opts=(--silent --connect-timeout 2 --max-time 5)
@@ -143,7 +148,7 @@ await_health() {
 # Start the Worker in a fresh process, so its isolate remembers nothing.
 # --test-scheduled exposes /cdn-cgi/local/scheduled, to run the cron on demand.
 start_worker() {
-  wrangler dev --port "$port" --ip 127.0.0.1 --persist-to "$state" --test-scheduled \
+  wrangler dev "$@" --port "$port" --ip 127.0.0.1 --persist-to "$state" --test-scheduled \
     --var "CANONICAL_URL:$self_url" --var "TEST_DIAL:$test_dial" --var "ADVERTISE:on" >>"$log" 2>&1 &
   pid=$!
   await_health "$base" 200 "$pid"
@@ -172,6 +177,15 @@ degraded_pid=$!
 await_health "$degraded_base" 503 "$degraded_pid"
 
 start_worker
+
+# A stray G1 trigger on a G2-only deployment is visible and touches no pool.
+g1_trigger="${base}cdn-cgi/local/scheduled?cron=5,15,25,35,45,55+*+*+*+*"
+curl -fsS "$g1_trigger" >/dev/null
+deadline=$((SECONDS + 5))
+until grep -F '"kind":"cron_g1"' "$log" | grep -Fq '"event":"cron_misconfigured"'; do
+  ((SECONDS < deadline)) || fail "misconfigured G1 trigger was silent"
+  sleep 0.1
+done
 
 # Before the first cron run there are no numbers: the landing page says so
 # and is not cached.
@@ -281,5 +295,199 @@ for want in \
   '"seeded_caches": "http://seeded.example.net/other/"' \
   '"counts": "caches=3 hubs_live=500 hubs_unverified=0"'; do
   grep -qF "$want" <<<"$seeded" || fail "seed: expected $want in $seeded"
+done
+
+stop_worker
+# Isolate the Cache API too. The first Worker's /stats can still be cached.
+state="$state_root/classic"
+g1_config="$(mktemp ./.gwc-test-XXXXXX.json)"
+node scripts/render-config.mjs wrangler.jsonc "$g1_config" --canonical-url "$self_url" \
+  --database-id 00000000-0000-0000-0000-000000000000 \
+  --g1-database-id 00000000-0000-0000-0000-000000000001
+for db in DB G1_DB; do
+  wrangler d1 migrations apply "$db" --local --persist-to "$state" -c "$g1_config" >/dev/null
+done
+g1_sql() {
+  wrangler d1 execute G1_DB --local --persist-to "$state" -c "$g1_config" --json --command "$1"
+}
+# More failed records than the active cap. One is ready to return.
+now="$(date +%s)"
+g1_sql "
+  WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<128)
+  INSERT INTO hubs (ip,port,status,source,first_seen,last_seen,last_checked,failures)
+    SELECT '4.4.'||i||'.1',6346,'dead','update',1,$now-7200,$now-60,6 FROM n;
+  INSERT INTO hubs (ip,port,status,source,first_seen,last_seen,last_checked,failures)
+    VALUES ('4.2.10.1',6346,'dead','update',1,$now-7200,$now-3600,2);" >/dev/null
+start_worker scripts/g1-test-worker.mjs -c "$g1_config"
+g1_get="$base?net=gnutella&get=1&spec=2&ping=1&client=NIUM&version=2.3.0"
+g1_register() {
+  curl -fsS -H "CF-Connecting-IP: $1" \
+    "$base?client=NIUM&version=2.3.0&ip=$1:6346$2" | grep -Fxq 'i|update|OK' || fail "G1 update $1"
+}
+# Bound actual D1 reads and exclude post-response counters. Neither a
+# rate-limited request (zero reads) nor a degraded update qualifies.
+g1_refusal() {
+  local headers
+  headers="$(curl -fsS -D - -o /dev/null -H 'X-Test-Meter: 1' -H "CF-Connecting-IP: $1" \
+    "$base?client=NIUM&ip=$1:6346&url=http://extra.example.net/" | tr -d '\r')"
+  grep -Eiq '^X-Test-Reads: [1-9]$' <<<"$headers" && grep -Eiq '^X-Test-Writes: 0$' <<<"$headers" \
+    || fail "G1 $2 refusal cost: $headers"
+  echo "integration: $2 G1 refusal $(grep -i '^X-Test-Reads:' <<<"$headers")"
+}
+# The test entry point forces sampling. Exercise the real post-response write.
+curl -fsS "$base?net=gnutella&get=1&urlfile=1&client=NIUM&version=2.3.0" >/dev/null
+g1_register 4.2.2.1 '&net=gnutella&url=http://ping.example.net/Gwc'
+g1_register 4.2.5.1 '&net=&url=http://sock.example.net:6348/'
+g1_register 4.2.10.1 ''
+# A second submitter read before /Gwc was inserted. Its /gwc batch must
+# lose the race without writing either the URL or the counter.
+headers="$(curl -fsS -D - -o /dev/null -H 'X-Test-Meter: 1' -H 'CF-Connecting-IP: 4.7.4.1' \
+  -H 'X-Test-Stale-Cache: http://ping.example.net/Gwc' \
+  "$base?client=NIUM&url=http://ping.example.net/gwc" | tr -d '\r')"
+grep -Eiq '^X-Test-Writes: 0$' <<<"$headers" || fail "G1 case-variant duplicate: $headers"
+before="$(curl -fsS "$g1_get")"
+[[ "$before" == 'i|pong|gwc-edge '*"|gnutella-gnutella2"$'\nu|'"$self_url|0" ]] || fail "G1 before verification: $before"
+
+# An unrecognised trigger must not accidentally run either verifier.
+scheduled="${base}cdn-cgi/local/scheduled"
+curl -fsS "$scheduled?cron=1+*+*+*+*" >/dev/null
+for suffix in stats 'stats?net=gnutella'; do
+  [[ "$(curl -sS -o /dev/null -w '%{http_code}' "$base$suffix")" == 503 ]] || fail "unexpected run: $suffix"
+done
+# Wrangler delivers console output asynchronously.
+deadline=$((SECONDS + 5))
+until grep -q '"event":"unexpected_schedule"' "$log"; do
+  ((SECONDS < deadline)) || fail "unknown schedule not logged"
+  sleep 0.1
+done
+grep -Fq '"update":"url:race"' "$log" || fail "G1 case-variant insert did not race"
+curl -fsS "$g1_trigger" >/dev/null
+after="$(curl -fsS "$g1_get")"
+for want in 'h|4.2.2.1:6346|' 'h|4.2.5.1:6346|' 'h|4.2.10.1:6346|' \
+    'u|http://ping.example.net/Gwc|' 'u|http://sock.example.net:6348/|'; do
+  grep -Fq "$want" <<<"$after" || fail "G1 verification: $after"
+done
+stats="$(curl -fsS "${base}stats?net=gnutella")"
+for want in '"alive_full":1' '"dead":128' '"urlfile":8' '"other_net":0' '"advertise":"off"'; do
+  grep -Fq "$want" <<<"$stats" || fail "G1 stats: $stats"
+done
+[[ "$(curl -sS -o /dev/null -w '%{http_code}' "${base}stats")" == 503 ]] || fail "G1 stats leaked into G2"
+g2="$(curl -fsS "$base?get=1&net=gnutella2&client=RAZA")"
+[[ "$g2" == "u|$self_url|0" ]] || fail "G1 data leaked into G2: $g2"
+g2_counts="$(wrangler d1 execute DB --local --persist-to "$state" -c "$g1_config" --json \
+  --command "SELECT count(*) AS leaked FROM request_log WHERE client='NIUM'")"
+grep -q '"leaked": 0' <<<"$g2_counts" || fail "G1 samples leaked into G2"
+for kind in cron_hub cron_cache hostfile update; do
+  grep -F "\"kind\":\"$kind\"" "$log" | grep -F '"net":"gnutella"' >/dev/null || fail "no G1 $kind log"
+done
+
+# A retry cannot reset history. Four addresses in one /24 offer four
+# domains. Only two hosts and three URLs fit, even with global room.
+g1_register 4.4.1.1 ''
+for i in {1..3}; do
+  g1_register "4.3.2.$i" "&url=http://cache$i.example.net/"
+done
+g1_refusal 4.3.2.4 subnet
+# The fifth update in one group is limited even from a fresh address.
+g1_register 4.3.2.5 ''
+deadline=$((SECONDS + 5))
+until grep -F '"net":"gnutella"' "$log" | grep -F '"outcome":"rate_limited"' >/dev/null; do
+  ((SECONDS < deadline)) || fail "G1 group limiter"
+  sleep 0.1
+done
+
+caps="$(g1_sql "
+  SELECT (SELECT count(*) FROM hubs WHERE status='unverified') AS pending,
+         (SELECT count(*) FROM caches) AS caches,
+         (SELECT failures FROM hubs WHERE ip='4.4.1.1' AND last_seen=$now-7200) AS history")"
+for want in '"pending": 2' '"caches": 5' '"history": 6'; do
+  grep -Fq "$want" <<<"$caps" || fail "G1 subnet caps and backoff: $caps"
+done
+for i in {1..20}; do
+  g1_register "4.5.$i.1" "&url=http://other$i.example.net/"
+done
+caps="$(g1_sql "
+  SELECT (SELECT count(*) FROM hubs WHERE status='unverified') AS pending,
+         (SELECT count(*) FROM caches) AS caches")"
+g1_refusal 4.7.3.1 pending
+grep -q '"pending": 12' <<<"$caps" && grep -q '"caches": 24' <<<"$caps" || fail "G1 caps: $caps"
+
+# A listed host changing port uses its recheck slot even with 12 pending.
+# Use a different listed address to avoid the first registration's rate key.
+g1_sql "UPDATE hubs SET ip='4.8.1.1', last_seen=$now-3600 WHERE ip='4.2.2.1'" >/dev/null
+curl -fsS -H "CF-Connecting-IP: 4.8.1.1" "$base?ip=4.8.1.1:6500&client=NIUM" >/dev/null
+caps="$(g1_sql "SELECT port FROM hubs WHERE ip='4.8.1.1' AND status='unverified'")"
+grep -q '"port": 6500' <<<"$caps" || fail "old port still listed: $caps"
+
+# Simulate a host refreshing during its second failed recheck with a
+# last_seen later than the run start. Reconcile a pool of 63 active hosts.
+g1_sql "
+  UPDATE hubs SET status='verified', last_checked=$now WHERE status='unverified' AND last_checked IS NULL;
+  WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<49)
+  INSERT INTO hubs (ip,port,status,source,first_seen,last_seen,last_checked)
+    SELECT '4.6.'||i||'.1',6346,'verified','update',1,$now,$now FROM n;
+  UPDATE hubs SET failures=1 WHERE ip='4.4.100.1';
+  UPDATE hubs SET last_seen=$now+3600, last_checked=$now-7200, failures=1 WHERE ip='4.6.1.1';
+  UPDATE hubs SET last_checked=$now-3600, failures=2 WHERE ip IN ('4.4.2.1','4.4.3.1');" >/dev/null
+curl -fsS "$g1_trigger" >/dev/null
+caps="$(g1_sql "SELECT count(*) AS protected,
+  (SELECT port FROM hubs WHERE ip='4.8.1.1' AND status='verified') AS rechecked FROM hubs WHERE ip='4.6.1.1'
+  AND status='dead' AND last_seen<=last_checked AND failures=2")"
+grep -q '"rechecked": 6500' <<<"$caps" || fail "new port never rechecked: $caps"
+grep -q '"protected": 1' <<<"$caps" || fail "failed check bypassed backoff: $caps"
+
+# A returning host reserves the last slot. It must survive a real cron run.
+g1_register 4.4.2.1 ''
+g1_register 4.4.3.1 ''
+caps="$(g1_sql "
+  SELECT count(*) AS active, max(ip='4.4.2.1' AND failures=2) AS returning_host
+  FROM hubs WHERE status<>'dead' OR last_seen>last_checked")"
+grep -q '"active": 64' <<<"$caps" && grep -q '"returning_host": 1' <<<"$caps" || fail "G1 last slot: $caps"
+curl -fsS "$g1_trigger" >/dev/null
+caps="$(g1_sql "SELECT count(*) AS promoted FROM hubs WHERE ip='4.4.2.1' AND status='verified' AND failures=0")"
+grep -q '"promoted": 1' <<<"$caps" || fail "reserved host missed its check: $caps"
+
+# Both pools full, with 128 unreserved dead rows as well. A combined
+# refusal must use indexed lookups and leave all admission counts alone.
+g1_sql "INSERT INTO hubs (ip,port,status,source,first_seen,last_seen,last_checked,failures)
+  VALUES ('4.9.1.1',6346,'dead','update',1,$now-60,$now,1)" >/dev/null
+caps="$(g1_sql "SELECT count(*) AS hosts, (SELECT count(*) FROM caches) AS urls,
+  (SELECT n FROM counts WHERE k='hubs_live') AS active FROM hubs")"
+for want in '"hosts": 192' '"urls": 24' '"active": 64'; do
+  grep -Fq "$want" <<<"$caps" || fail "G1 full fixture: $caps"
+done
+g1_refusal 4.7.1.1 full
+
+# Simulate a lost race by making the preflight see space. The guarded
+# writes must still refuse both parts without incrementing either count.
+g1_sql "UPDATE counts SET n=n-1 WHERE k IN ('hubs_live','caches')" >/dev/null
+g1_register 4.7.2.1 '&url=http://race.example.net/'
+caps="$(g1_sql "SELECT (SELECT n FROM counts WHERE k='hubs_live') AS hosts,
+  (SELECT n FROM counts WHERE k='caches') AS urls, (SELECT n FROM counts WHERE k='hubs_unverified') AS pending")"
+for want in '"hosts": 63' '"urls": 23' '"pending": 0'; do
+  grep -Fq "$want" <<<"$caps" || fail "lost race changed counts: $caps"
+done
+grep -Fq 'ip:race url:race' "$log" || fail "lost race logged as a refusal"
+
+# Saturate rechecks so two of three returns are picked. The third holds
+# the oldest check and must survive both expiry and overflow eviction.
+g1_sql "
+  UPDATE hubs SET last_checked=$now-7200 WHERE ip LIKE '4.6.%' AND status='verified';
+  UPDATE hubs SET status='dead', last_checked=1, last_seen=2, failures=1 WHERE ip='4.6.49.1';
+  UPDATE hubs SET status='dead', last_seen=1, last_checked=0, failures=1 WHERE ip IN ('4.6.48.1','4.6.47.1');" >/dev/null
+curl -fsS "$g1_trigger" >/dev/null
+caps="$(g1_sql "SELECT count(*) AS history, (SELECT count(*) FROM hubs WHERE ip='4.6.49.1'
+  AND last_seen>last_checked) AS reserved FROM hubs WHERE status='dead' AND last_seen<=last_checked")"
+grep -q '"history": 128' <<<"$caps" && grep -q '"reserved": 1' <<<"$caps" || fail "G1 eviction: $caps"
+if grep -F '"net":"gnutella"' "$log" | grep -F '"outcome":"degraded"' >/dev/null; then
+  fail "degraded G1 request"
+fi
+# Break only this disposable database and check the failed run's log kind.
+g1_sql "ALTER TABLE snapshots RENAME TO unavailable" >/dev/null
+curl -fsS "$g1_trigger" >/dev/null
+deadline=$((SECONDS + 5))
+until grep -F '"kind":"cron_g1"' "$log" | grep -F '"event":"cron_failed"' >/dev/null; do
+  ((SECONDS < deadline)) || fail "failed G1 run missing from cron_g1"
+  sleep 0.1
 done
 echo "integration: ok"

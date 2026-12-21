@@ -46,7 +46,7 @@ pub async fn handle(
     probe: &mut Probe,
 ) -> Answer {
     let q = match query::parse(raw_query) {
-        Ok(q) => q,
+        Ok(q) => q.with_g1(config.g1),
         Err(e) => {
             return Answer::new(
                 &[Line::Error(e.reason())],
@@ -57,6 +57,7 @@ pub async fn handle(
             );
         }
     };
+    probe.net = Some(q.net.clone());
     let client = Some((q.client.vendor.as_str(), q.client.version.as_str()));
     if gwc_core::policy::is_denied(&q.client.vendor, &config.denylist) {
         let lines = if q.is_update() {
@@ -74,10 +75,10 @@ pub async fn handle(
     }
     let key = Key::new(Kind::of(&q), client, https);
     let limited = Key::new(Kind::Limited, client, https);
-    // Only what can cost D1 is limited: Gnutella2 file gets and updates.
-    let rate_kind = RateKind::of(&q).filter(|_| q.net == Net::Gnutella2);
+    // Only what can cost D1 is limited: file gets and updates on served networks.
+    let rate_kind = RateKind::of(&q).filter(|_| q.net.served());
     let admission = match rate_kind {
-        Some(kind) => limiter::admit(env, source, kind).await,
+        Some(kind) => limiter::admit(env, source, kind, q.net == Net::Gnutella).await,
         None => Admission::Allowed,
     };
     if admission == Admission::Limited {
@@ -159,8 +160,8 @@ async fn get_lines(
     env: &Env,
     probe: &mut Probe,
 ) -> (Vec<Line>, Option<&'static str>, bool) {
-    if q.net == Net::Gnutella2 && (q.hostfile || q.urlfile) {
-        let (snap, source, degraded) = hostfile(env, now, probe).await;
+    if q.net.served() && (q.hostfile || q.urlfile) {
+        let (snap, source, degraded) = hostfile(env, now, probe, q.net == Net::Gnutella).await;
         let lines = get_reply(
             q,
             &snap.hosts(now, config.hostfile_count),
@@ -189,29 +190,30 @@ async fn get_lines(
 /// replies served from it stay degraded until D1 is tried again.
 ///
 /// A get never fails: the reply still carries the self line.
-pub async fn hostfile(
+async fn hostfile(
     env: &Env,
     now: u64,
     probe: &mut Probe,
+    g1: bool,
 ) -> (Rc<Snapshot>, &'static str, bool) {
-    if let Some((snap, degraded)) = memo::hostfile(now) {
+    if let Some((snap, degraded)) = memo::hostfile(g1, now) {
         return (snap, "memo", degraded);
     }
-    memo::lease_hostfile(now);
-    if let Ok((snap, ttl, source)) = load_hostfile(env, now, probe).await {
+    memo::lease_hostfile(g1, now);
+    if let Ok((snap, ttl, source)) = load_hostfile(env, now, probe, g1).await {
         // A copy produced while a D1 call failed (write-back, or the stale
         // path) is kept only until D1 is tried again.
         let degraded = probe.failed();
         let ttl = if degraded { memo::ERROR_TTL } else { ttl };
         (
-            memo::set_hostfile(now, ttl, degraded, Rc::new(snap)),
+            memo::set_hostfile(g1, now, ttl, degraded, Rc::new(snap)),
             source,
             degraded,
         )
     } else {
-        let fallback = memo::last_hostfile().unwrap_or_else(|| Rc::new(Snapshot::default()));
+        let fallback = memo::last_hostfile(g1).unwrap_or_else(|| Rc::new(Snapshot::default()));
         (
-            memo::set_hostfile(now, memo::ERROR_TTL, true, fallback),
+            memo::set_hostfile(g1, now, memo::ERROR_TTL, true, fallback),
             "fallback",
             true,
         )
@@ -223,8 +225,11 @@ async fn load_hostfile(
     env: &Env,
     now: u64,
     probe: &mut Probe,
+    g1: bool,
 ) -> Result<(Snapshot, u64, &'static str)> {
-    let db = probe.run("binding", || async { store::db(env) }).await?;
+    let db = probe
+        .run("binding", || async { store::pool(env, g1) })
+        .await?;
     let row = probe
         .run("read_snapshot", || {
             store::read_snapshot(&db, store::HOSTFILE)
@@ -273,13 +278,17 @@ async fn store_update(
     env: &Env,
     probe: &mut Probe,
 ) -> String {
+    let g1 = q.net == Net::Gnutella;
     let hub = update::ip_claim(q, source, now);
     let cache = update::url_claim(q, &config.canonical_url);
     let mut parts: Vec<String> = Vec::new();
     let label = |part: &str, what: &str| format!("{part}:{what}");
 
     let db = if matches!(hub, Some(Ok(_))) || matches!(cache, Some(Ok(_))) {
-        probe.run("binding", || async { store::db(env) }).await.ok()
+        probe
+            .run("binding", || async { store::pool(env, g1) })
+            .await
+            .ok()
     } else {
         None // nothing storable: no D1 access at all
     };
@@ -300,7 +309,7 @@ async fn store_update(
         Some(Err(d)) => parts.push(label("url", d.as_str())),
         Some(Ok(url)) => {
             let what = match &db {
-                Some(db) => store_cache(db, url, &q.client.vendor, now, probe).await,
+                Some(db) => store_cache(db, url, &q.client.vendor, source, now, probe).await,
                 None => "error",
             };
             parts.push(label("url", what));
@@ -315,11 +324,12 @@ async fn store_hub(
     now: u64,
     probe: &mut Probe,
 ) -> &'static str {
+    let g1 = probe.g1();
     let ip = claim.addr.ip().to_string();
     let Ok(existing) = probe.run("read_hub", || store::read_hub(db, &ip)).await else {
         return "error";
     };
-    let live = if existing.is_none() {
+    let live = if !g1 && existing.is_none() {
         match probe
             .run("read_counter", || store::read_counter(db, "hubs_live"))
             .await
@@ -331,6 +341,30 @@ async fn store_hub(
         0
     };
     let plan = update::plan_hub(existing.as_ref(), claim, now, live);
+    if g1
+        && matches!(
+            plan,
+            HubPlan::Insert | HubPlan::Demote | HubPlan::Requeue { .. } | HubPlan::Reregister
+        )
+    {
+        if plan.needs_g1_slot() {
+            let group = gwc_core::policy::registration_group(&ip);
+            match probe
+                .run("g1_host_room", || store::g1_host_room(db, &group))
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => return "full",
+                Err(_) => return "error",
+            }
+        }
+        let result = probe
+            .run("queue_g1", || {
+                store::queue_g1(db, claim, now, plan, existing.as_ref())
+            })
+            .await;
+        return admission_label(&result, plan.as_str());
+    }
     let written = match plan {
         HubPlan::Insert => {
             probe
@@ -372,9 +406,11 @@ async fn store_cache(
     db: &worker::D1Database,
     url: &gwc_core::cache_url::CacheUrl,
     submitted_by: &str,
+    source: &str,
     now: u64,
     probe: &mut Probe,
 ) -> &'static str {
+    let g1 = probe.g1();
     let Ok(stored) = probe
         .run("read_caches_for_host", || {
             store::read_caches_for_host(db, &url.host, &url.url)
@@ -383,22 +419,53 @@ async fn store_cache(
     else {
         return "error";
     };
-    let Ok(caches) = probe
-        .run("read_counter", || store::read_counter(db, "caches"))
-        .await
-    else {
-        return "error";
+    // G1 checks its own global and prefix limits together after the
+    // common duplicate, backoff and hostname checks.
+    let caches = if g1 {
+        0
+    } else {
+        match probe
+            .run("read_counter", || store::read_counter(db, "caches"))
+            .await
+        {
+            Ok(n) => n,
+            Err(_) => return "error",
+        }
     };
     let plan = update::plan_cache(url, &stored.same_host, stored.died, caches, now);
-    if plan == CachePlan::Insert
-        && probe
+    if plan != CachePlan::Insert {
+        return plan.as_str();
+    }
+    let result = if g1 {
+        let group = gwc_core::policy::registration_group(source);
+        match probe
+            .run("g1_cache_room", || store::g1_cache_room(db, &group))
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => return "full",
+            Err(_) => return "error",
+        }
+        probe
+            .run("insert_g1_cache", || {
+                store::insert_g1_cache(db, url, submitted_by, &group, now)
+            })
+            .await
+    } else {
+        probe
             .run("insert_cache", || {
                 store::insert_cache(db, url, submitted_by, now)
             })
             .await
-            .is_err()
-    {
-        return "error";
+            .map(|()| true)
+    };
+    admission_label(&result, plan.as_str())
+}
+
+fn admission_label(result: &Result<bool>, success: &'static str) -> &'static str {
+    match result {
+        Ok(true) => success,
+        Ok(false) => "race",
+        Err(_) => "error",
     }
-    plan.as_str()
 }
