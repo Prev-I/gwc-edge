@@ -96,13 +96,18 @@ every push to `main`, and when started by hand (ADR-0025).
   per isolate per minute, only when there are D1 errors or degraded replies to
   record); both run after the response and never from a degraded request.
 - **Gets read one row**, the cron-rendered hostfile snapshot, or none while the
-  isolate remembers it (60 s). Only when that snapshot is missing or stale
-  (cron stalled) does a get scan `hubs` and `caches`. It then writes the
-  snapshot back, guarded on the stale value it read, so concurrent isolates
-  write once and the next requests read it again: about one scan per 30 min
-  overall while the cron is down. `/stats` serves only the cron-rendered
-  document (503 before the first run), grouped in SQL by the cron.
-  `crates/gwc-worker/src/store.rs` holds every statement and its cost; the
+  isolate remembers a copy (`memo`): 60 s for a stored copy, 600 s for a copy
+  built by a live read, 60 s for a copy made after a D1 failure. A get scans
+  `hubs` and `caches` only when the stored snapshot is missing, stale (cron
+  stalled) or unparsable. It writes the scan back only over a missing row or
+  one older than `MAX_SNAPSHOT_AGE`, guarded on the timestamp it read, so
+  concurrent isolates write once; a fresh row this build cannot parse is left
+  alone. While the cron is down that is an estimated one scan per 30 min
+  overall, more when isolates scan before the write-back lands. `/stats`
+  serves only the cron-rendered document (503 before the first run), grouped
+  in SQL by the cron. `crates/gwc-worker/src/store.rs` runs the Worker's D1
+  statements and states each one's cost; the shared counter statements are
+  in `gwc_core::update` and the seed statements in `gwc_core::seed`. The
   header of migration 0001 states the rules.
 - **Stay inside one invocation's budget:** 10 ms CPU, 50 D1 queries, 50 external
   subrequests, 6 simultaneous connections (TCP sockets included). The 10 ms is
