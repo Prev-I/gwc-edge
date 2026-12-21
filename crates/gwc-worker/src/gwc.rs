@@ -6,14 +6,14 @@ use std::rc::Rc;
 use gwc_core::config::Config;
 use gwc_core::counters::{Key, Kind};
 use gwc_core::log::{Outcome, RATE_LIMIT_UNAVAILABLE};
-use gwc_core::policy::RateKind;
+use gwc_core::policy::{Admission, RateKind};
 use gwc_core::query::{self, Net, Query};
 use gwc_core::response::{Line, Refusal, get_reply, render, update_reply};
 use gwc_core::snapshot::{MAX_SNAPSHOT_AGE, Snapshot};
 use gwc_core::update::{self, CachePlan, HubPlan};
 use worker::{Env, Result};
 
-use crate::limiter::{self, Admission};
+use crate::limiter;
 use crate::probe::Probe;
 use crate::{memo, store};
 

@@ -58,6 +58,31 @@ impl RateKind {
     }
 }
 
+/// What the rate limiter said about a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    Allowed,
+    Limited,
+    /// The binding is missing or failed: the request is let through
+    /// (fail-open), and its log line says so (`rate_limit: "unavailable"`).
+    Unchecked,
+}
+
+impl Admission {
+    /// The outcome of two limits that both apply to a request. One limit
+    /// reached refuses it, whatever the other said. Otherwise one limit
+    /// that could not be checked marks the request `Unchecked`, so the log
+    /// line still says that a limit was missing.
+    #[must_use]
+    pub fn both(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Limited, _) | (_, Self::Limited) => Self::Limited,
+            (Self::Unchecked, _) | (_, Self::Unchecked) => Self::Unchecked,
+            (Self::Allowed, Self::Allowed) => Self::Allowed,
+        }
+    }
+}
+
 /// Source prefix used to limit G1 registrations. IPv4 groups end with a
 /// dot so the prefix also matches canonical host strings at a /24 boundary.
 /// IPv6 cache submitters share a /48. Invalid addresses share one bucket.
@@ -101,6 +126,25 @@ pub fn rate_key(source: &str, kind: RateKind) -> String {
 mod tests {
     use super::*;
     use crate::query::parse;
+
+    #[test]
+    fn two_limits_combine_so_that_a_failed_binding_never_hides_a_reached_one() {
+        use Admission::{Allowed, Limited, Unchecked};
+        let all = [Allowed, Limited, Unchecked];
+        for a in all {
+            for b in all {
+                let want = if a == Limited || b == Limited {
+                    Limited
+                } else if a == Unchecked || b == Unchecked {
+                    Unchecked
+                } else {
+                    Allowed
+                };
+                assert_eq!(a.both(b), want, "{a:?} with {b:?}");
+                assert_eq!(a.both(b), b.both(a), "order of {a:?} and {b:?}");
+            }
+        }
+    }
 
     #[test]
     fn registration_group_never_keeps_the_full_source_address() {
