@@ -42,19 +42,71 @@ function metered(db, cost, staleCache, staleRoom) {
   };
 }
 
+// What the next G1 cron run does around its verdicts, set by a request with
+// `X-Test-Arm-Cron` and used once, by the run whose batch holds the verdicts.
+//   rivalFails: another run, which read the same hubs, has already failed
+//               this host when the verdicts arrive (`dead`, two failures,
+//               checked now), so the run's own verdict for it is stale.
+//   hold:       the verdicts are not applied, so what the run read as due
+//               keeps its state through the history statements that follow.
+let armed = null;
+
+function armedCron(db) {
+  const isVerdicts = (q) => q.sql.startsWith("UPDATE hubs SET status = j.status");
+  function wrap(stmt, sql) {
+    return {
+      stmt,
+      sql,
+      bind: (...args) => wrap(stmt.bind(...args), sql),
+      first: (...args) => stmt.first(...args),
+      all: () => stmt.all(),
+      run: () => stmt.run(),
+    };
+  }
+  return {
+    constructor: db.constructor,
+    prepare: (sql) => wrap(db.prepare(sql), sql),
+    batch: async (queries) => {
+      const plan = armed;
+      if (!plan || !queries.some(isVerdicts)) return db.batch(queries.map((q) => q.stmt));
+      armed = null;
+      if (plan.rivalFails) {
+        await db
+          .prepare("UPDATE hubs SET status = 'dead', failures = 2, last_checked = ? WHERE ip = ?")
+          .bind(Math.floor(Date.now() / 1000), plan.rivalFails)
+          .run();
+      }
+      // A statement that changes nothing keeps the result indexes the cron reads.
+      return db.batch(queries.map((q) => (plan.hold && isVerdicts(q) ? db.prepare("SELECT 1") : q.stmt)));
+    },
+  };
+}
+
 export default {
   async fetch(request, env, ctx) {
-    if (!request.headers.has("X-Test-Meter")) return new Worker(ctx, env).fetch(request);
+    const h = request.headers;
+    if (h.has("X-Test-Arm-Cron")) {
+      armed = { rivalFails: h.get("X-Test-Rival-Fails"), hold: h.has("X-Test-Hold-Verdicts") };
+      return new Response(null, { status: 204 });
+    }
+    // The named bindings are missing for this request, as if their service failed.
+    let bindings = env;
+    if (h.has("X-Test-No-Binding")) {
+      bindings = { ...env };
+      for (const name of h.get("X-Test-No-Binding").split(",")) delete bindings[name];
+    }
+    if (!h.has("X-Test-Meter")) return new Worker(ctx, bindings).fetch(request);
     const cost = { read: 0, written: 0 };
-    const stale = request.headers.get("X-Test-Stale-Cache");
-    const staleRoom = request.headers.has("X-Test-Stale-Room");
-    const bindings = { ...env, G1_DB: metered(env.G1_DB, cost, stale, staleRoom) };
+    const stale = h.get("X-Test-Stale-Cache");
+    const staleRoom = h.has("X-Test-Stale-Room");
+    bindings = { ...bindings, G1_DB: metered(env.G1_DB, cost, stale, staleRoom) };
     const response = await new Worker(ctx, bindings).fetch(request);
     response.headers.set("X-Test-Reads", cost.read);
     response.headers.set("X-Test-Writes", cost.written);
     return response;
   },
   scheduled(event, env, ctx) {
-    return new Worker(ctx, env).scheduled(event);
+    const bindings = env.G1_DB ? { ...env, G1_DB: armedCron(env.G1_DB) } : env;
+    return new Worker(ctx, bindings).scheduled(event);
   },
 };

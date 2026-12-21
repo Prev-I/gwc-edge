@@ -32,6 +32,8 @@ test_dial+=",4.2.9.1=127.0.0.1:$((fake_port + 6))"       # closes mid-header
 test_dial+=",4.8.1.1=127.0.0.1:$fake_port"               # G1 port change
 test_dial+=",4.4.2.1=127.0.0.1:$fake_port"               # G1 last-slot return
 test_dial+=",4.2.10.1=127.0.0.1:$fake_port"              # a dead seed that comes back
+test_dial+=",4.3.9.1=127.0.0.1:$fake_port"               # G1 hubs whose verdict is stale
+test_dial+=",4.3.9.2=127.0.0.1:$fake_port"               # and one that is not
 # Caches that pong: dkac and ping.example.net are fetched (port 80), the
 # other is pinged over a socket (port 6348); a redirect is not followed.
 test_dial+=",dkac.trillinux.org=127.0.0.1:$((fake_port + 3))"
@@ -324,12 +326,28 @@ g1_register() {
   curl -fsS -H "CF-Connecting-IP: $1" \
     "$base?client=NIUM&version=2.3.0&ip=$1:6346$2" | grep -Fxq 'i|update|OK' || fail "G1 update $1"
 }
+# How many request lines in the Worker's log carry the update label $1. The
+# Worker's output is asynchronous, so callers wait for the count to move.
+g1_label_count() { grep -cF "\"update\":\"$1\"" "$log" || true; }
+# One metered G1 update from its own address, as g1_cost, whose own request
+# line must show the update label $1. A rate-limited or degraded request
+# reads nothing and carries another label, so it cannot pass for it. Sets
+# $headers to the cost headers.
+g1_measure() {
+  local label=$1 before deadline=$((SECONDS + 5))
+  shift
+  before="$(g1_label_count "$label")"
+  headers="$(g1_cost "$@")"
+  until [ "$(g1_label_count "$label")" -gt "$before" ]; do
+    ((SECONDS < deadline)) || fail "G1 request never logged $label: $headers"
+    sleep 0.1
+  done
+}
 # Bound actual D1 reads and exclude post-response counters. Neither a
-# rate-limited request (zero reads) nor a degraded update qualifies.
+# rate-limited request (zero reads) nor a degraded update qualifies. $1 is
+# the address, $2 what is full, $3 the label the request line must show.
 g1_refusal() {
-  local headers
-  headers="$(curl -fsS -D - -o /dev/null -H 'X-Test-Meter: 1' -H "CF-Connecting-IP: $1" \
-    "$base?client=NIUM&ip=$1:6346&url=http://extra.example.net/" | tr -d '\r')"
+  g1_measure "$3" "$1" '&url=http://extra.example.net/'
   grep -Eiq '^X-Test-Reads: [1-9]$' <<<"$headers" && grep -Eiq '^X-Test-Writes: 0$' <<<"$headers" \
     || fail "G1 $2 refusal cost: $headers"
   echo "integration: $2 G1 refusal $(grep -i '^X-Test-Reads:' <<<"$headers")"
@@ -362,6 +380,17 @@ await_log() {
     sleep 0.1
   done
 }
+# Wait until the log holds at least $2 lines with the fragment $1.
+await_count() {
+  local deadline=$((SECONDS + 5))
+  until [ "$(grep -cF "$1" "$log" || true)" -ge "$2" ]; do
+    ((SECONDS < deadline)) || fail "log never showed $2 of $1"
+    sleep 0.1
+  done
+}
+# The next G1 cron run does what the headers say around its verdicts
+# (scripts/g1-test-worker.mjs).
+g1_arm_cron() { curl -fsS -o /dev/null -H 'X-Test-Arm-Cron: 1' "$@" "$base"; }
 # The test entry point forces sampling. Exercise the real post-response write.
 curl -fsS "$base?net=gnutella&get=1&urlfile=1&client=NIUM&version=2.3.0" >/dev/null
 # Each accepted admission moves its counters by exactly one, in its own
@@ -423,7 +452,7 @@ g1_register 4.4.1.1 ''
 for i in {1..3}; do
   g1_register "4.3.2.$i" "&url=http://cache$i.example.net/"
 done
-g1_refusal 4.3.2.4 subnet
+g1_refusal 4.3.2.4 subnet 'ip:full url:full'
 # The fifth update in one group is limited even from a fresh address.
 g1_register 4.3.2.5 ''
 deadline=$((SECONDS + 5))
@@ -445,7 +474,7 @@ done
 caps="$(g1_sql "
   SELECT (SELECT count(*) FROM hubs WHERE status='unverified') AS pending,
          (SELECT count(*) FROM caches) AS caches")"
-g1_refusal 4.7.3.1 pending
+g1_refusal 4.7.3.1 pending 'ip:full url:full'
 grep -q '"pending": 12' <<<"$caps" && grep -q '"caches": 24' <<<"$caps" || fail "G1 caps: $caps"
 
 # A listed host changing port uses its recheck slot even with 12 pending.
@@ -492,7 +521,7 @@ caps="$(g1_sql "SELECT count(*) AS hosts, (SELECT count(*) FROM caches) AS urls,
 for want in '"hosts": 192' '"urls": 24' '"active": 64'; do
   grep -Fq "$want" <<<"$caps" || fail "G1 full fixture: $caps"
 done
-g1_refusal 4.7.1.1 full
+g1_refusal 4.7.1.1 full 'ip:full url:full'
 
 # Simulate a lost race: another admission took the last place after this
 # request's preflights read room. X-Test-Stale-Room makes them report room.
@@ -500,14 +529,16 @@ g1_refusal 4.7.1.1 full
 # parts, writing nothing and incrementing nothing. The host guard reads the
 # two counters, not the hubs table: a handful of rows, where scanning it
 # cost 192.
-headers="$(g1_cost 4.7.5.1 '' -H 'X-Test-Stale-Room: 1')"
+# Each measured request must reach its guard: its own line shows the label,
+# and it reads at least the preflight's two counters and the host lookup.
+g1_measure 'ip:race' 4.7.5.1 '' -H 'X-Test-Stale-Room: 1'
 [ "$(g1_writes "$headers")" = 0 ] || fail "G1 lost host race wrote: $headers"
+[ "$(g1_reads "$headers")" -ge 3 ] || fail "G1 lost host race never read the counters: $headers"
 [ "$(g1_reads "$headers")" -le 10 ] || fail "G1 lost host race read too much: $headers"
 echo "integration: lost host race at the guard $(grep -i '^X-Test-Reads:' <<<"$headers")"
-headers="$(g1_cost 4.7.2.1 '&url=http://race.example.net/' -H 'X-Test-Stale-Room: 1')"
+g1_measure 'ip:race url:race' 4.7.2.1 '&url=http://race.example.net/' -H 'X-Test-Stale-Room: 1'
 [ "$(g1_writes "$headers")" = 0 ] || fail "G1 lost race wrote: $headers"
 g1_expect_counts "after a lost race" 'caches=24 hubs_live=64 hubs_unverified=0'
-await_log 'ip:race url:race'
 
 # Saturate rechecks so two of three returns are picked. The third holds
 # the oldest check and must survive both expiry and overflow eviction.
@@ -542,42 +573,141 @@ for want in '"history": 128' '"older": 0' '"newer": 1' '"others": 127'; do
   grep -Fq "$want" <<<"$caps" || fail "G1 overflow evicted the wrong row: $caps"
 done
 
-# History concentrated in one /24: two active hosts and 40 dead rows, each
-# with its own failure count (10 to 49). Before the cron a refusal reads the
-# whole /24. One run keeps the 8 rows with the most failures, in that /24
-# only, and a refusal then reads a bounded number of rows.
+# History concentrated in one /24 (4.50.1.x): two active hosts, a reserved
+# return and 39 dead rows. The dead rows rank by failures first: 4.50.1.10 to
+# 4.50.1.47 have 10 to 47, and their checks do not follow the failures (the
+# check is scrambled with a stride of 7 over 40 seconds), so ranking by
+# recency would keep other rows. 4.50.1.140 has the failures of 4.50.1.40 and
+# a more recent check, and a smaller address: only the check decides between
+# the two. The reserved return (dead, seen after its last check, no failures)
+# is not history and survives the trimming; the run holds back its verdicts,
+# so the dial it receives cannot make it history first. Before the cron a
+# refusal reads the whole /24. One run keeps the 8 best rows of that /24
+# only, and a refusal then reads a bounded number of rows. Three requests
+# come from this /24, under its group limit of four a minute.
 g1_sql "
   WITH RECURSIVE n(i) AS (SELECT 41 UNION ALL SELECT i+1 FROM n WHERE i<90)
   DELETE FROM hubs WHERE ip IN (SELECT '4.4.'||i||'.1' FROM n);
-  WITH RECURSIVE n(i) AS (SELECT 10 UNION ALL SELECT i+1 FROM n WHERE i<49)
+  WITH RECURSIVE n(i) AS (SELECT 10 UNION ALL SELECT i+1 FROM n WHERE i<47)
   INSERT INTO hubs (ip,port,status,source,first_seen,last_seen,last_checked,failures)
-    SELECT '4.50.1.'||i,6346,'dead','update',1,$now-7200,$now-100-i,i FROM n;
+    SELECT '4.50.1.'||i,6346,'dead','update',1,$now-7200,$now-100-((i*7)%40),i FROM n;
+  INSERT INTO hubs (ip,port,status,source,first_seen,last_seen,last_checked,failures) VALUES
+    ('4.50.1.140',6346,'dead','update',1,$now-7200,$now-50,40),
+    ('4.50.1.250',6346,'dead','update',1,$now-10,$now-7200,0);
   INSERT INTO hubs (ip,port,status,source,first_seen,last_seen,last_checked) VALUES
     ('4.50.1.1',6346,'verified','update',1,$now,$now),
     ('4.50.1.2',6346,'verified','update',1,$now,$now);" >/dev/null
 total="$(g1_sql "SELECT count(*) AS n FROM hubs" | grep -o '"n": [0-9]*' | cut -d' ' -f2)"
-headers="$(g1_cost 4.50.1.200 '')"
+g1_measure 'ip:full' 4.50.1.200 ''
 [ "$(g1_writes "$headers")" = 0 ] || fail "G1 concentrated refusal wrote: $headers"
 [ "$(g1_reads "$headers")" -ge 40 ] || fail "G1 concentrated fixture is not read in full: $headers"
 echo "integration: concentrated /24 refusal before the cron $(grep -i '^X-Test-Reads:' <<<"$headers")"
+g1_arm_cron -H 'X-Test-Hold-Verdicts: 1'
 curl -fsS "$g1_trigger" >/dev/null
 kept="$(g1_sql "SELECT group_concat(ip) AS kept FROM (SELECT ip FROM hubs WHERE ip LIKE '4.50.1.%'
-  AND status='dead' ORDER BY failures)" | grep -o '"kept": "[^"]*"' | cut -d'"' -f4)"
-want="$(printf '4.50.1.%s,' $(seq 42 49))"
+  AND status='dead' AND last_seen<=last_checked ORDER BY failures)" | grep -o '"kept": "[^"]*"' | cut -d'"' -f4)"
+want="4.50.1.140,$(printf '4.50.1.%s,' $(seq 41 47))"
 [ "$kept" = "${want%,}" ] || fail "G1 per-/24 history kept $kept"
 caps="$(g1_sql "SELECT count(*) AS total, (SELECT count(*) FROM hubs WHERE ip LIKE '4.50.1.%'
-  AND status<>'dead') AS active FROM hubs")"
-grep -Fq '"active": 2' <<<"$caps" && grep -Fq "\"total\": $((total - 32))" <<<"$caps" \
+  AND status<>'dead') AS active, (SELECT count(*) FROM hubs WHERE ip='4.50.1.250' AND status='dead'
+  AND last_seen>last_checked AND failures=0) AS reserved FROM hubs")"
+grep -Fq '"active": 2' <<<"$caps" && grep -Fq '"reserved": 1' <<<"$caps" \
+  && grep -Fq "\"total\": $((total - 31))" <<<"$caps" \
   || fail "G1 per-/24 eviction touched other rows: $caps (was $total)"
-headers="$(g1_cost 4.50.1.201 '')"
+# 8 dead rows and 3 active hosts are left in the range, and the two counters.
+g1_measure 'ip:full' 4.50.1.201 ''
 [ "$(g1_writes "$headers")" = 0 ] || fail "G1 bounded refusal wrote: $headers"
+[ "$(g1_reads "$headers")" -ge 12 ] || fail "G1 bounded refusal did not read the /24: $headers"
 [ "$(g1_reads "$headers")" -le 16 ] || fail "G1 concentrated refusal still reads too much: $headers"
 echo "integration: concentrated /24 refusal after the cron $(grep -i '^X-Test-Reads:' <<<"$headers")"
-# At the guard too: both range scans together stay bounded.
-headers="$(g1_cost 4.50.1.202 '' -H 'X-Test-Stale-Room: 1')"
+# At the guard too: both range scans together stay bounded, and both visit
+# the 11 rows of the range.
+g1_measure 'ip:race' 4.50.1.202 '' -H 'X-Test-Stale-Room: 1'
 [ "$(g1_writes "$headers")" = 0 ] || fail "G1 lost race in a /24 wrote: $headers"
+[ "$(g1_reads "$headers")" -ge 22 ] || fail "G1 lost race in a /24 did not scan it twice: $headers"
 [ "$(g1_reads "$headers")" -le 40 ] || fail "G1 lost race in a /24 reads too much: $headers"
 echo "integration: concentrated /24 refusal at the guard $(grep -i '^X-Test-Reads:' <<<"$headers")"
+
+# Both rules in one run. One /24 holds 12 dead rows whose failure counts
+# straddle ten and eleven digits (9,999,999,995 to 10,000,000,006: sorted as
+# ten-digit text, the wrong four would go), and 119 rows lie elsewhere: 131
+# in all, three over the cap of 128. The three over are the three without
+# failures. The /24 gives up its four lowest. Seven rows go, and a second run
+# finds nothing more.
+g1_sql "
+  DELETE FROM hubs;
+  WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<11)
+  INSERT INTO hubs (ip,port,status,source,first_seen,last_seen,last_checked,failures)
+    SELECT '4.51.1.'||(i+10),6346,'dead','update',1,$now-7200,$now-100,9999999995+i FROM n;
+  WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<116)
+  INSERT INTO hubs (ip,port,status,source,first_seen,last_seen,last_checked,failures)
+    SELECT '4.52.'||i||'.1',6346,'dead','update',1,$now-7200,$now-60,3 FROM n;
+  INSERT INTO hubs (ip,port,status,source,first_seen,last_seen,last_checked,failures) VALUES
+    ('4.53.1.1',6346,'dead','update',1,$now-7200,$now-400,0),
+    ('4.53.2.1',6346,'dead','update',1,$now-7200,$now-390,0),
+    ('4.53.3.1',6346,'dead','update',1,$now-7200,$now-380,0);" >/dev/null
+caps="$(g1_sql "SELECT count(*) AS history FROM hubs")"
+grep -Fq '"history": 131' <<<"$caps" || fail "G1 both-rules fixture: $caps"
+for run in 1 2; do
+  curl -fsS "$g1_trigger" >/dev/null
+  caps="$(g1_sql "SELECT count(*) AS total,
+    (SELECT group_concat(ip) FROM (SELECT ip FROM hubs WHERE ip LIKE '4.51.1.%' ORDER BY failures)) AS kept,
+    (SELECT count(*) FROM hubs WHERE ip LIKE '4.52.%') AS others,
+    (SELECT count(*) FROM hubs WHERE ip LIKE '4.53.%') AS lowest FROM hubs")"
+  for want in '"total": 124' "\"kept\": \"$(printf '4.51.1.%s,' $(seq 14 21) | sed 's/,$//')\"" \
+      '"others": 116' '"lowest": 0'; do
+    grep -Fq "$want" <<<"$caps" || fail "G1 both rules, run $run: expected $want in $caps"
+  done
+done
+
+# A verdict that arrives after another run has failed the host. Two new hosts
+# are due for their first check and both pass it. While this run's verdicts
+# are on their way, another run fails 4.3.9.1 (dead, two failures). Its stale
+# success must not list the row again; 4.3.9.2, which nobody touched, is listed.
+g1_sql "
+  DELETE FROM hubs;
+  INSERT INTO hubs (ip,port,status,source,first_seen,last_seen) VALUES
+    ('4.3.9.1',6346,'unverified','update',$now,$now),
+    ('4.3.9.2',6346,'unverified','update',$now,$now);" >/dev/null
+g1_arm_cron -H 'X-Test-Rival-Fails: 4.3.9.1'
+curl -fsS "$g1_trigger" >/dev/null
+caps="$(g1_sql "SELECT (SELECT status||':'||failures FROM hubs WHERE ip='4.3.9.1') AS stale,
+  (SELECT status||':'||failures FROM hubs WHERE ip='4.3.9.2') AS control")"
+grep -Fq '"stale": "dead:2"' <<<"$caps" && grep -Fq '"control": "verified:0"' <<<"$caps" \
+  || fail "G1 stale verdict: $caps"
+
+# The group limit holds when the address limiter fails. UPDATE_LIMITER is
+# missing for these requests, as if its service were down, and the group
+# limiter works: four updates from different addresses of one /24 pass
+# unchecked, and the fifth meets the group limit before any D1 read.
+no_update_limiter=(-H 'X-Test-No-Binding: UPDATE_LIMITER')
+for i in 1 2 3 4; do
+  headers="$(g1_cost "4.90.1.$i" '' "${no_update_limiter[@]}")"
+  [ "$(g1_reads "$headers")" -ge 1 ] || fail "G1 update $i without its address limiter was not admitted: $headers"
+done
+await_count '"rate_limit":"unavailable"' 4
+limited="$(grep -F '"net":"gnutella"' "$log" | grep -cF '"outcome":"rate_limited"' || true)"
+headers="$(g1_cost 4.90.1.5 '' "${no_update_limiter[@]}")"
+[ "$(g1_reads "$headers")" = 0 ] && [ "$(g1_writes "$headers")" = 0 ] \
+  || fail "G1 update past the group limit was not refused: $headers"
+deadline=$((SECONDS + 5))
+until [ "$(grep -F '"net":"gnutella"' "$log" | grep -cF '"outcome":"rate_limited"' || true)" -gt "$limited" ]; do
+  ((SECONDS < deadline)) || fail "G1 group limit did not hold without the address limiter"
+  sleep 0.1
+done
+# Each failing binding is named once. With both missing a request is
+# unchecked, and G1_GROUP_LIMITER is named though another binding warned first.
+for i in 1 2; do
+  headers="$(g1_cost "4.90.2.$i" '' -H 'X-Test-No-Binding: UPDATE_LIMITER,G1_GROUP_LIMITER')"
+  [ "$(g1_reads "$headers")" -ge 1 ] || fail "G1 update $i without either limiter was not admitted: $headers"
+done
+await_count '"rate_limit":"unavailable"' 6
+await_count '"binding":"G1_GROUP_LIMITER"' 1
+warned="$(grep -F '"event":"rate_limiter_unavailable"' "$log")"
+for binding in UPDATE_LIMITER G1_GROUP_LIMITER; do
+  [ "$(grep -cF "\"binding\":\"$binding\"" <<<"$warned" || true)" = 1 ] \
+    || fail "$binding should be named once: $warned"
+done
 
 # A missing counter row is a damaged database, not a full pool: its own
 # label, no write, and the request does not degrade.
