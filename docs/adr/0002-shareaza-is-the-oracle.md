@@ -1,6 +1,8 @@
 # ADR-0002: Shareaza is the protocol oracle; no reply may cost the cache its place
 
-**Status:** accepted, 2026-10-23.
+**Status:** accepted, 2026-10-23. Amended by ADR-0028: with G1 on, G1 gets are
+served from the G1 database, and an explicit G1 ping gets a pong naming both
+networks.
 
 ## Context
 Shareaza 2.7 runs on nearly every G2 hub. It removes a cache from its list

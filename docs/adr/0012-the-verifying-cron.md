@@ -8,7 +8,8 @@ ADR-0016 (the `new` queue class also holds seeded hubs), ADR-0019 (what a
 leaked socket is), ADR-0022 (a cache deleted after failed pings is remembered
 for 48 h) and ADR-0023 (the cache ping carries a urlfile get). Amended by
 ADR-0021 (2026-11-28): the cron may advertise this cache to one verified cache
-a run, with free ledger units only.
+a run, with free ledger units only. Amended by ADR-0028: an opt-in G1 run
+verifies the G1 database on a schedule of its own.
 
 ## Context
 Since ADR-0011, a hub is listed only after a successful G2 handshake, and
