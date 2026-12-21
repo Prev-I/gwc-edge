@@ -37,6 +37,11 @@ it must fit the write budget (ADR-0001) and the caps (ADR-0006).
   and 5 written (hub insert plus its counter; cache insert, its `caches_host`
   index entry and its counter).
   A declined part costs nothing: it is decided before any D1 access.
+
+  Note (2026-12-21): ADR-0022 added a `dead_caches` lookup to the same
+  statement as the cache rows (`store::read_caches_for_host`). A G2 update
+  now reads at most 7 rows. The 5 written rows are unchanged. G1 updates have
+  their own estimates in ADR-0028.
 - **IPv6.** A dual-stack hub that reaches the cache over IPv6 sends its IPv4
   in `ip=`; the addresses differ, so it is never listed (ADR-0006). How often
   this happens is visible in the logs (`update: "ip:source_mismatch"`).
