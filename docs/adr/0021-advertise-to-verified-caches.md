@@ -279,6 +279,12 @@ flag `off`.
   (closed source), Beacon Cache II, perlgcache or PHPGnuCacheII delete a
   listing they hold but do not show? This is one extra throw per 30 days on
   top of the hubs'.
+
+  Note (2026-12-21): answered for Beacon Cache II. It answers a URL it
+  already lists with "Already Submitted", as a success. It neither deletes
+  nor rechecks the entry, and the entry keeps its old timestamp
+  (Beacon Cache II 0.8.0.1, `Beacon Core 2/gwc.php:1295-1337`,
+  `test_prechecks`, read 2026-12-17). The other three stay open.
 - **Should the cron measure who lists this cache?** It would be the only
   observable trigger for turning the flag on.
 - **Cachechu's strict validation of this cache's urlfile** (Consequences).
