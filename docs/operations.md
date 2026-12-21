@@ -36,6 +36,13 @@ A disabled or invalid G1 configuration on a G1 trigger logs
 `cron_g1` and uses `cron_g1` for the associated error statement.
 `ip:full` and `url:full` indicate capacity refusals. `ip:race` and
 `url:race` mean the guarded write lost a race after the initial checks.
+`ip:no_counter` and `url:no_counter` mean a row of the `counts` table is
+missing from `G1_DB`. That is a damaged database, not a full pool: the
+request is refused without a write and without degrading, so every G1
+registration ends this way until the row is back. The cron's recount only
+updates rows that exist and does not repair it. Insert the row with
+`INSERT INTO counts (k, n) VALUES ('<key>', 0)` and the next G1 run
+recounts it.
 
 Before enabling G1, record the busiest hour of a G2-only baseline week
 for each account metric below. Use these measured reserves in the
@@ -78,7 +85,7 @@ In the dashboard: Workers & Pages → gwc-edge → Observability → Events. Fil
 | `d1_ms` | Time spent waiting on D1. |
 | `cf_colo` | Cloudflare data centre. |
 | `snapshot` | For gets: where the hostfile came from (`memo`, `stored`, `live`, `stale`, `fallback`). |
-| `update` | For updates: what each part did, as labels, e.g. `ip:inserted url:domain_full`. `ip:` is `inserted` (stored `unverified`), `refreshed`, `demoted` (new port: back to `unverified`), `requeued` (an `unverified` hub queued again for the cron), `reregistered` (a `dead` hub queued for a new check after its backoff; still `dead`), `backoff` (a `dead` hub within its backoff: nothing written), `queued` (a `dead` hub already waiting for a check), `coalesced`, `full`, `error`, or a decline (`source_mismatch`, `not_public`, `bad_port`, `malformed`, `not_g2`); `url:` is `inserted`, `known`, `full`, `domain_full`, `dead` (the cron deleted it after failed pings in the last 48 h, ADR-0022), `error`, or a decline (`https`, `invalid`, `self`, `not_g2`). On G1, either part can also report `race`. No address or URL. |
+| `update` | For updates: what each part did, as labels, e.g. `ip:inserted url:domain_full`. `ip:` is `inserted` (stored `unverified`), `refreshed`, `demoted` (new port: back to `unverified`), `requeued` (an `unverified` hub queued again for the cron), `reregistered` (a `dead` hub queued for a new check after its backoff; still `dead`), `backoff` (a `dead` hub within its backoff: nothing written), `queued` (a `dead` hub already waiting for a check), `coalesced`, `full`, `error`, or a decline (`source_mismatch`, `not_public`, `bad_port`, `malformed`, `not_g2`); `url:` is `inserted`, `known`, `full`, `domain_full`, `dead` (the cron deleted it after failed pings in the last 48 h, ADR-0022), `error`, or a decline (`https`, `invalid`, `self`, `not_g2`). On G1, either part can also report `race` (the guarded write lost to a concurrent admission after the checks passed) or `no_counter` (a row of the `counts` table is missing: a damaged database, not a full pool; nothing is written and the request does not degrade, so look for the label). No address or URL. |
 
 No line carries the requester's address.
 
@@ -89,7 +96,7 @@ No line carries the requester's address.
 - `{"level":"warn","event":"rows_dropped",…}`: rows that could not be decoded were skipped.
 - `{"level":"warn","event":"snapshot_unparsable",…}`: a stored document this build cannot read; the cron re-renders the stats part on its next run.
 - `{"level":"warn","event":"count_rows_written",…}`: a counter write billed other than 1 row (the budget assumes 1).
-- `{"level":"warn","event":"rate_limiter_unavailable",…}`: the Rate Limiting binding failed; requests are allowed (fail-open). Logged once per isolate, naming the binding, so it does not say how long the failure lasted: count the request lines with `rate_limit: "unavailable"` for that.
+- `{"level":"warn","event":"rate_limiter_unavailable",…}`: the Rate Limiting binding failed; requests are allowed (fail-open). Logged once per binding and isolate, naming the binding (`GET_LIMITER`, `UPDATE_LIMITER` or, on G1, `G1_GROUP_LIMITER`), so it does not say how long the failure lasted: count the request lines with `rate_limit: "unavailable"` for that.
 - `{"kind":"cron",…}`: one per cron run (ADR-0012). Fields:
   `picked` (hubs picked for a handshake), `verified`, `alive_full`, `dead` (verdicts),
   `deleted` (failed `X-Try-Hubs` candidates), `candidates_added`, `purged`
@@ -285,7 +292,7 @@ to the configured rates. When the binding is missing or fails, every
 request is let through (fail-open, ADR-0005): rejecting Shareaza's requests
 would cost the cache its place in their lists (ADR-0002).
 - Symptom: request lines with `rate_limit: "unavailable"`, one
-  `rate_limiter_unavailable` warning per isolate; or, with the binding
+  `rate_limiter_unavailable` warning per binding and isolate; or, with the binding
   working, a rising request count from few clients with no `limited` lines.
 - What it can cost, with no limiter at all:
   - **Gets** read the snapshot, 0 or 1 row each, and write nothing but the
