@@ -60,15 +60,29 @@ const _: () = assert!(
     "a full cron run exceeds the subrequest ceiling"
 );
 
-pub async fn run(env: &Env) -> Result<()> {
+fn log_misconfigured_g1() {
+    console_error!(
+        "{}",
+        serde_json::json!({
+            "kind": crate::cron_kind(true), "net": crate::network(true), "event": "cron_misconfigured"
+        })
+    );
+}
+
+/// Run one network's verifier with its own ledger, snapshots and counters.
+pub async fn run(env: &Env, g1: bool) -> Result<()> {
     let started_ms = Date::now().as_millis();
     let now = started_ms / 1000;
-    let db = store::db(env)?;
     let config = crate::config(env);
+    if g1 && !config.as_ref().is_ok_and(|c| c.g1) {
+        log_misconfigured_g1();
+        return Ok(());
+    }
+    let db = store::pool(env, g1)?;
     let mut ledger = Ledger::new(TAIL);
     let mut run = CronRun {
         test_dial: config.as_ref().is_ok_and(|c| c.test_dial.is_some()),
-        advertise: if config.as_ref().is_ok_and(|c| c.advertise) {
+        advertise: if !g1 && config.as_ref().is_ok_and(|c| c.advertise) {
             "on"
         } else {
             "off"
@@ -83,7 +97,7 @@ pub async fn run(env: &Env) -> Result<()> {
     // on to render them.
     if let Ok(config) = &config {
         ledger.spend(store::QUEUE_STATEMENTS);
-        let applied = match store::cron_queue(&db, now).await {
+        let applied = match store::cron_queue(&db, now, g1).await {
             Ok(queue) => {
                 let (writes, candidate) =
                     verify(&queue, now, config, &mut ledger, &mut run, &mut leaks).await;
@@ -101,7 +115,7 @@ pub async fn run(env: &Env) -> Result<()> {
                     )
                     .await;
                 }
-                store::apply_cron(&db, now, &writes)
+                store::apply_cron(&db, now, &writes, g1)
                     .await
                     .map_err(|e| ("apply_cron", e))
             }
@@ -150,17 +164,23 @@ pub async fn run(env: &Env) -> Result<()> {
     }
     // The cap counters are reconciled in the same batch, so a lost or
     // concurrent increment never outlives a cron period.
-    store::write_snapshots(&db, now, &docs, store::reconcile_counts(&db)).await?;
+    store::write_snapshots(&db, now, &docs, store::reconcile_counts(&db, g1)).await?;
     // This isolate's copies are now stale. It already holds the new hostfile,
     // so it remembers that (no read, and still a fallback if D1 fails next);
     // other isolates and data centres catch up within their TTLs.
-    crate::memo::set_hostfile(now, crate::memo::TTL, false, std::rc::Rc::new(snap.clone()));
+    crate::memo::set_hostfile(
+        g1,
+        now,
+        crate::memo::TTL,
+        false,
+        std::rc::Rc::new(snap.clone()),
+    );
     if let Ok(config) = &config {
-        crate::pages::purge(config).await;
+        crate::pages::purge(config, g1).await;
     }
 
-    log_run(&snap, now, &summary, hourly.is_some());
-    report_leaks(leaks).await;
+    log_run(&snap, now, &summary, hourly.is_some(), g1);
+    report_leaks(leaks, g1).await;
     Ok(())
 }
 
@@ -172,7 +192,7 @@ const LEAK_POLL_MS: u64 = 250;
 /// end of its close (ADR-0019). Each close records its own end as it
 /// happens; this only waits. After every write, so the wait delays nothing
 /// but the end of the invocation.
-async fn report_leaks(leaks: Vec<dial::PendingClose>) {
+async fn report_leaks(leaks: Vec<dial::PendingClose>, g1: bool) {
     if leaks.is_empty() {
         return;
     }
@@ -194,7 +214,7 @@ async fn report_leaks(leaks: Vec<dial::PendingClose>) {
         unsettled: (leaks.len() - closed.len()) as u64,
         waited_ms: elapsed(),
     };
-    console_log!("{}", report.to_json());
+    console_log!("{}", report.to_json_for(crate::network(g1)));
 }
 
 /// Where to dial for a target, or `None` when `TEST_DIAL` blocks it.
@@ -229,7 +249,12 @@ async fn verify(
     // live, so returning hubs are picked only while there is room for them,
     // before dialling: one that cannot be promoted waits in its queue,
     // unpenalised (ADR-0012). Candidates get what they leave.
-    let mut room = MAX_HUBS.saturating_sub(queue.hubs_live);
+    let cap = if queue.g1 {
+        gwc_core::update::G1_HOSTS
+    } else {
+        MAX_HUBS
+    };
+    let mut room = cap.saturating_sub(queue.hubs_live);
     let (mut offered, returning) =
         check_hubs(queue, room, config, ledger, run, leaks, &mut writes).await;
     room = room.saturating_sub(returning);
@@ -243,7 +268,9 @@ async fn verify(
     // After the handshakes, so their sockets are closed: 6 connections at most.
     let mut candidate = None;
     for cache in &queue.caches {
-        if let Some((ping, qualifies)) = ping_cache(cache, now, config, ledger, run, leaks).await {
+        if let Some((ping, qualifies)) =
+            ping_cache(cache, now, config, ledger, run, leaks, queue.g1).await
+        {
             writes.caches.push(ping);
             candidate = candidate.or(qualifies);
         }
@@ -269,7 +296,7 @@ async fn check_hubs(
 ) -> (Vec<(std::net::SocketAddrV4, Option<u64>)>, u64) {
     let mut queues = queue.hubs.clone();
     queues[2].truncate(usize::try_from(room).unwrap_or(usize::MAX));
-    let picked = verify::pick(queues, HANDSHAKES_PER_RUN);
+    let picked = verify::pick_for(queues, HANDSHAKES_PER_RUN, queue.g1);
     let returning = picked
         .iter()
         .filter(|(c, _)| *c == verify::Class::Returning)
@@ -299,7 +326,7 @@ async fn check_hubs(
             .map(|(class, hub, dial)| async move {
                 match dial {
                     Some((host, port)) => {
-                        let (exchange, leak) = dial::handshake(&host, port).await;
+                        let (exchange, leak) = dial::handshake(&host, port, queue.g1).await;
                         (class, hub, Some(exchange), leak)
                     }
                     None => (class, hub, None, dial::Leak::default()),
@@ -313,7 +340,9 @@ async fn check_hubs(
 
     let mut offered = Vec::new();
     for (class, hub, exchange) in results {
-        let verdict = exchange.as_ref().map_or(Verdict::Dead, Exchange::verdict);
+        let verdict = exchange
+            .as_ref()
+            .map_or(Verdict::Dead, |e| e.verdict_for(queue.g1));
         let action = verify::after_check(
             &Checked {
                 status: &hub.status,
@@ -330,6 +359,7 @@ async fn check_hubs(
         // Only a hub's reply vouches for the hubs it names (ADR-0012).
         let named = exchange
             .as_ref()
+            .filter(|_| !queue.g1)
             .map(Exchange::try_hubs)
             .unwrap_or_default();
         if verdict != Verdict::Dead {
@@ -337,6 +367,7 @@ async fn check_hubs(
         }
         log_hub(
             config,
+            queue.g1,
             &hub,
             class,
             exchange.as_ref(),
@@ -377,10 +408,15 @@ async fn ping_cache(
     ledger: &mut Ledger,
     run: &mut CronRun,
     leaks: &mut Vec<dial::PendingClose>,
+    g1: bool,
 ) -> Option<(CachePing, Option<Candidate>)> {
-    let (host, _, request) = ping::socket_request(&cache.url);
+    let query = if g1 {
+        ping::classic_query()
+    } else {
+        ping::query()
+    };
     let due = advert::due(
-        config.advertise,
+        !g1 && config.advertise,
         cache.verified,
         &cache.host,
         cache.advertised,
@@ -388,7 +424,7 @@ async fn ping_cache(
         now,
     );
     let scan = due.then(|| UrlScan::new(&cache.host, &config.canonical_url));
-    let dial = config.dial(&host);
+    let dial = config.dial(&cache.host);
     // The ping may use the sixth connection, unless leaked sockets still
     // closing hold every one.
     if dial != Dial::Blocked
@@ -397,7 +433,7 @@ async fn ping_cache(
         run.skipped_budget += 1;
         return None;
     }
-    let (outcome, leak) = match (dial, ping::via(&cache.url)) {
+    let (outcome, leak) = match (dial, ping::via_query(&cache.url, &query)) {
         (Dial::Blocked, _) => (
             dial::PingResult {
                 pong: None,
@@ -406,16 +442,17 @@ async fn ping_cache(
             dial::Leak::default(),
         ),
         // TEST_DIAL: the same method, aimed at the mapped loopback address.
-        (Dial::Mapped(a), Via::Fetch(_)) => (
-            dial::ping_fetch(&ping::fetch_url_at(&cache.url, a), scan).await,
+        (Dial::Mapped(a), Via::Fetch(url)) => (
+            dial::ping_fetch(&ping::fetch_at(&url, a), scan, g1).await,
             dial::Leak::default(),
         ),
-        (Dial::Mapped(a), Via::Socket { .. }) => {
-            dial::ping_socket(&a.ip().to_string(), a.port(), &request, scan).await
+        (Dial::Mapped(a), Via::Socket { request, .. }) => {
+            dial::ping_socket(&a.ip().to_string(), a.port(), &request, scan, g1).await
         }
-        (Dial::Direct, Via::Fetch(url)) => {
-            (dial::ping_fetch(&url, scan).await, dial::Leak::default())
-        }
+        (Dial::Direct, Via::Fetch(url)) => (
+            dial::ping_fetch(&url, scan, g1).await,
+            dial::Leak::default(),
+        ),
         (
             Dial::Direct,
             Via::Socket {
@@ -423,7 +460,7 @@ async fn ping_cache(
                 port,
                 request,
             },
-        ) => dial::ping_socket(&host, port, &request, scan).await,
+        ) => dial::ping_socket(&host, port, &request, scan, g1).await,
     };
     note_leak(run, leaks, leak);
     run.caches_pinged += 1;
@@ -452,7 +489,7 @@ async fn ping_cache(
     };
     console_log!(
         "{}",
-        serde_json::json!({"kind": "cron_cache", "url": cache.url, "result": result})
+        serde_json::json!({"kind": "cron_cache", "net": crate::network(g1), "url": cache.url, "result": result})
     );
     Some((
         CachePing {
@@ -527,6 +564,7 @@ async fn advertise(
         "{}",
         serde_json::json!({
             "kind": "cron_advert",
+            "net": "gnutella2",
             "url": candidate.url,
             "pong": candidate.pong,
             "class": class.as_str(),
@@ -578,8 +616,10 @@ fn loggable_ip(hub: &QueuedHub, verdict: Verdict) -> Option<&str> {
 }
 
 /// One line per hub checked, and with `GWC_TRACE=1` one with its reply.
+#[allow(clippy::too_many_arguments)]
 fn log_hub(
     config: &Config,
+    g1: bool,
     hub: &QueuedHub,
     class: verify::Class,
     exchange: Option<&Exchange>,
@@ -604,6 +644,7 @@ fn log_hub(
         "{}",
         serde_json::json!({
             "kind": "cron_hub",
+            "net": crate::network(g1),
             "ip": ip,
             "port": hub.port,
             "class": class.as_str(),
@@ -623,6 +664,7 @@ fn log_hub(
             "{}",
             serde_json::json!({
                 "kind": "cron_trace",
+                "net": crate::network(g1),
                 "ip": ip,
                 "port": hub.port,
                 "status": r.status,
@@ -650,10 +692,11 @@ async fn render_hourly(db: &D1Database, now: u64) -> Result<String> {
 }
 
 /// One line per run.
-fn log_run(snap: &Snapshot, now: u64, summary: &CronSummary, stats_rendered: bool) {
+fn log_run(snap: &Snapshot, now: u64, summary: &CronSummary, stats_rendered: bool, g1: bool) {
     let r = &summary.run;
     let line = serde_json::json!({
-        "kind": "cron",
+        "kind": crate::cron_kind(g1),
+        "net": crate::network(g1),
         "picked": r.picked,
         "verified": r.verified,
         "alive_full": r.alive_full,

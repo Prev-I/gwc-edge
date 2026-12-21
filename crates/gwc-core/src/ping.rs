@@ -29,8 +29,18 @@ pub enum Via {
 /// answer a ping without a get in GWC1 form (ADR-0023).
 #[must_use]
 pub fn query() -> String {
+    ping_query("gnutella2")
+}
+
+/// G1 also needs a get for Cachechu to answer in GWC2 format (ADR-0023).
+#[must_use]
+pub fn classic_query() -> String {
+    ping_query("gnutella")
+}
+
+fn ping_query(network: &str) -> String {
     let name: String = form_urlencoded::byte_serialize(crate::product_id().as_bytes()).collect();
-    format!("ping=1&get=1&urlfile=1&net=gnutella2&client=TEST&version={name}")
+    format!("ping=1&get=1&urlfile=1&net={network}&client=TEST&version={name}")
 }
 
 /// How to ping the cache at `url`, a URL normalised by `cache_url`.
@@ -194,6 +204,7 @@ impl Verdict {
 /// `close` before asking for [`Reader::listing`] at `Closed` or `StreamEnd`.
 #[derive(Debug, Clone, Default)]
 pub struct Reader {
+    g1: bool,
     /// Where the header block ends, once found, with the status and length.
     body: Option<Body>,
     /// How far the header search has got.
@@ -272,6 +283,14 @@ impl Reader {
             }),
             ..Reader::default()
         }
+    }
+
+    /// Require an explicit Gnutella network in the pong for G1. A bare
+    /// GWC2 pong cannot distinguish a G2-only cache.
+    #[must_use]
+    pub fn for_g1(mut self, g1: bool) -> Reader {
+        self.g1 = g1;
+        self
     }
 
     /// The same reader, also scanning the urlfile for this cache.
@@ -372,7 +391,7 @@ impl Reader {
         if let Some(verdict) = fed {
             return verdict.pong();
         }
-        let verdict = Verdict::of(pong_line(last?));
+        let verdict = Verdict::of(pong_line(last?, self.g1));
         self.verdict = Some(verdict.clone());
         verdict.pong()
     }
@@ -454,7 +473,7 @@ impl Reader {
                     scan.line(line);
                 }
                 if self.verdict.is_none()
-                    && let Some(name) = pong_line(line)
+                    && let Some(name) = pong_line(line, self.g1)
                 {
                     self.verdict = Some(Verdict::Pong(name));
                 }
@@ -494,7 +513,7 @@ impl Reader {
         // For the verdict, it is complete if a line end follows it, cut
         // short if anything else does, undecided until more arrives or the
         // peer closes.
-        let verdict = Verdict::of(pong_line(last));
+        let verdict = Verdict::of(pong_line(last, self.g1));
         match bytes.get(end) {
             Some(b'\r' | b'\n') => self.verdict = Some(verdict),
             Some(_) => self.verdict = Some(Verdict::NoPong),
@@ -515,11 +534,11 @@ pub fn pong(status: u16, body: &[u8]) -> Option<String> {
         return None;
     }
     body.split(|b| matches!(b, b'\r' | b'\n'))
-        .find_map(pong_line)
+        .find_map(|line| pong_line(line, false))
 }
 
 /// [`pong`] for one line.
-fn pong_line(line: &[u8]) -> Option<String> {
+fn pong_line(line: &[u8], g1: bool) -> Option<String> {
     let text = String::from_utf8_lossy(line);
     let fields: Vec<&str> = text.split('|').map(str::trim).collect();
     let [kind, word, rest @ ..] = fields.as_slice() else {
@@ -528,12 +547,24 @@ fn pong_line(line: &[u8]) -> Option<String> {
     if !kind.eq_ignore_ascii_case("i") || !word.eq_ignore_ascii_case("pong") {
         return None;
     }
-    let nets = rest.get(1).copied().unwrap_or_default();
-    if !nets.is_empty()
-        && !nets
-            .split('-')
-            .any(|n| n.trim().eq_ignore_ascii_case("gnutella2"))
-    {
+    let mut networks = rest.iter().skip(1);
+    let listed = if g1 {
+        // Cachechu separates networks with pipes, in configured order.
+        networks.any(|field| {
+            field
+                .split('-')
+                .any(|n| n.trim().eq_ignore_ascii_case("gnutella"))
+        })
+    } else {
+        // Shareaza checks only field four and allows an absent list.
+        networks.next().is_none_or(|field| {
+            field.is_empty()
+                || field
+                    .split('-')
+                    .any(|n| n.trim().eq_ignore_ascii_case("gnutella2"))
+        })
+    };
+    if !listed {
         return None;
     }
     let name = rest.first().copied().unwrap_or_default();
@@ -1191,5 +1222,26 @@ mod tests {
         let mut once = scanning();
         once.feed(reply.as_bytes());
         assert_eq!(once.listing(End::Deadline), Listing::Unknown);
+    }
+
+    #[test]
+    fn classic_cache_must_explicitly_list_gnutella() {
+        assert!(
+            classic_query().starts_with("ping=1&get=1&urlfile=1&net=gnutella&client=TEST&version=")
+        );
+        for (nets, ok) in [
+            ("", false),
+            ("|gnutella2", false),
+            ("|gnutella", true),
+            ("|gnutella2-Gnutella", true),
+            ("|gnutella2|Gnutella", true),
+            ("|gnutella|gnutella2", true),
+            ("|gnutella2|foxy|gnutella", true),
+            ("|gnutella2|notgnutella", false),
+        ] {
+            let mut reader = Reader::body(200).for_g1(true);
+            let line = format!("i|pong|cache{nets}\n");
+            assert_eq!(reader.close(line.as_bytes()).is_some(), ok);
+        }
     }
 }

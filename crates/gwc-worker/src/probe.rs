@@ -17,9 +17,16 @@ pub struct Probe {
     /// Milliseconds spent waiting on D1.
     pub d1_ms: u64,
     failed: bool,
+    /// The selected pool, shared by the request log, counter and health flush.
+    pub net: Option<gwc_core::query::Net>,
 }
 
 impl Probe {
+    /// Only enabled G1 traffic uses the separate database.
+    pub fn g1(&self) -> bool {
+        self.net == Some(gwc_core::query::Net::Gnutella)
+    }
+
     /// Whether a D1 call has failed in this request (degraded mode).
     pub fn failed(&self) -> bool {
         self.failed
@@ -42,7 +49,7 @@ impl Probe {
             Ok(v) => Some(v),
             Err(e) => {
                 console_error!("{}", d1_error_line(name, &e.to_string()));
-                memo::with_health(gwc_core::health::HealthCounters::d1_error);
+                memo::with_health(self.g1(), gwc_core::health::HealthCounters::d1_error);
                 None
             }
         }
@@ -64,7 +71,7 @@ impl Probe {
         if let Err(e) = &result {
             self.failed = true;
             console_error!("{}", d1_error_line(name, &e.to_string()));
-            memo::with_health(gwc_core::health::HealthCounters::d1_error);
+            memo::with_health(self.g1(), gwc_core::health::HealthCounters::d1_error);
         }
         result
     }

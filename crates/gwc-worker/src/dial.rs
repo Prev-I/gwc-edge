@@ -144,8 +144,12 @@ async fn talk(
 }
 
 /// Handshake with the hub at `host:port`.
-pub async fn handshake(host: &str, port: u16) -> (Exchange, Leak) {
-    let request = handshake::connect_request();
+pub async fn handshake(host: &str, port: u16, g1: bool) -> (Exchange, Leak) {
+    let request = if g1 {
+        handshake::classic_request()
+    } else {
+        handshake::connect_request()
+    };
     let (bytes, leak) = talk(
         host,
         port,
@@ -191,8 +195,9 @@ pub async fn ping_socket(
     port: u16,
     request: &str,
     scan: Option<UrlScan>,
+    g1: bool,
 ) -> (PingResult, Leak) {
-    let mut reader = ping::Reader::new();
+    let mut reader = ping::Reader::new().for_g1(g1);
     if let Some(scan) = scan {
         reader = reader.scanning(scan);
     }
@@ -268,13 +273,13 @@ fn get_request(url: &str) -> Option<Request> {
 ///
 /// The reader and the body live outside the deadline, so a deadline after
 /// the pong line still yields that pong, and the scan so far.
-pub async fn ping_fetch(url: &str, scan: Option<UrlScan>) -> PingResult {
+pub async fn ping_fetch(url: &str, scan: Option<UrlScan>, g1: bool) -> PingResult {
     let mut reader: Option<ping::Reader> = None;
     let mut body = Vec::new();
     let stop = within(PING_TIMEOUT_MS, async {
         let request = get_request(url)?;
         let mut response = Fetch::Request(request).send().await.ok()?;
-        let mut fresh = ping::Reader::body(response.status_code());
+        let mut fresh = ping::Reader::body(response.status_code()).for_g1(g1);
         if let Some(scan) = scan {
             fresh = fresh.scanning(scan);
         }

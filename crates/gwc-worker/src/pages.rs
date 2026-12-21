@@ -45,8 +45,13 @@ async fn cache_get(key: &str) -> Option<Response> {
 
 /// Drop this data centre's cached landing page and `/stats`, after the cron
 /// has rendered new numbers.
-pub async fn purge(config: &Config) {
-    for page in ["landing", "stats"] {
+pub async fn purge(config: &Config, g1: bool) {
+    let pages: &[&str] = if g1 {
+        &["stats-g1"]
+    } else {
+        &["landing", "stats"]
+    };
+    for page in pages {
         let _ = Cache::default().delete(cache_key(config, page), true).await;
     }
 }
@@ -73,7 +78,11 @@ async fn load_stats(
     env: &worker::Env,
     probe: &mut Probe,
 ) -> (Option<Stats>, bool) {
-    let Ok(db) = probe.run("binding", || async { store::db(env) }).await else {
+    let g1 = probe.g1();
+    let Ok(db) = probe
+        .run("binding", || async { store::pool(env, g1) })
+        .await
+    else {
         return (None, false);
     };
     let Ok((hourly, cron)) = probe
@@ -153,7 +162,7 @@ pub async fn stats(
     env: &worker::Env,
     probe: &mut Probe,
 ) -> Result<(Response, Outcome)> {
-    let key = cache_key(config, "stats");
+    let key = cache_key(config, if probe.g1() { "stats-g1" } else { "stats" });
     if let Some(hit) = cache_get(&key).await {
         return Ok((hit, Outcome::Ok));
     }

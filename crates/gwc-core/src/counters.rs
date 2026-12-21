@@ -6,7 +6,7 @@
 //! `n = n + SAMPLE_K`, so counts are unbiased estimates and writes are bounded
 //! at `requests / SAMPLE_K` whatever keys a client invents.
 
-use crate::query::{Net, Query};
+use crate::query::Query;
 
 /// One request in this many is counted, with weight `SAMPLE_K`.
 pub const SAMPLE_K: u32 = 8;
@@ -19,7 +19,7 @@ pub enum Kind {
     Hostfile,
     Urlfile,
     Update,
-    /// A get or update for a network other than Gnutella2.
+    /// A get or update for an unsupported network.
     OtherNet,
     /// Answered from the rate limiter, without data.
     Limited,
@@ -100,7 +100,7 @@ impl Kind {
             // A lone ping or support query: answered on any network, from no
             // data (`response::get_reply`).
             Kind::Ping
-        } else if q.net != Net::Gnutella2 {
+        } else if !q.net.served() {
             Kind::OtherNet
         } else if q.is_update() {
             Kind::Update
@@ -165,6 +165,19 @@ pub fn sampled(random: u32) -> bool {
 mod tests {
     use super::*;
     use crate::query::parse;
+
+    #[test]
+    fn enabled_classic_requests_keep_their_kind() {
+        for (params, kind) in [
+            ("get=1&ping=1", Kind::Hostfile),
+            ("urlfile=1", Kind::Urlfile),
+            ("ip=4.2.2.1:6346", Kind::Update),
+        ] {
+            let q = parse(&format!("client=NIUM&{params}")).unwrap();
+            assert_eq!(Kind::of(&q), Kind::OtherNet);
+            assert_eq!(Kind::of(&q.with_g1(true)), kind);
+        }
+    }
 
     #[test]
     fn kinds_round_trip_and_are_distinct() {

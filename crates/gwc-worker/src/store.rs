@@ -22,6 +22,12 @@ pub const DB: &str = "DB";
 
 pub use gwc_core::snapshot::keys::{CRON, HOSTFILE, STATS};
 
+/// Select the network's database. Never fall back to G2 for a missing G1 binding.
+pub fn pool(env: &Env, g1: bool) -> Result<D1Database> {
+    if g1 { env.d1("G1_DB") } else { db(env) }
+}
+
+/// The default G2 database.
 pub fn db(env: &Env) -> Result<D1Database> {
     env.d1(DB)
 }
@@ -294,8 +300,9 @@ impl CacheRow {
     }
 }
 
-/// Build the hostfile snapshot from the live tables. Scans every hub row
-/// (at most 500) and every cache row (at most 50): cron only, or a request
+/// Build the hostfile snapshot from the live tables. Scans all hubs including
+/// dead rows (up to 1,500 G2 or 192 G1) and caches (50 G2 or 24 G1) for
+/// the cron, or a request
 /// when the stored snapshot is missing or stale, at most once per
 /// `memo::LIVE_TTL` per isolate.
 pub async fn live_snapshot(db: &D1Database, now: u64) -> Result<Snapshot> {
@@ -501,6 +508,150 @@ fn opt_str(s: Option<&str>) -> JsValue {
     s.map_or(JsValue::NULL, JsValue::from)
 }
 
+// G1 is self-registration only. An unverified row with a past check is
+// a listed host changing ports, already occupying a recheck slot.
+const ACTIVE: &str = "(status <> 'dead' OR last_seen > COALESCE(last_checked, 0))";
+const PENDING: &str = "(status = 'dead' OR (status = 'unverified' AND last_checked IS NULL))";
+
+/// Two primary-key counter reads, then only the IP range for this /24
+/// if both pools have room. The prefix ends in '.', immediately before '/'.
+pub async fn g1_host_room(db: &D1Database, group: &str) -> Result<bool> {
+    use gwc_core::update::{G1_HOSTS, G1_HOSTS_PER_24, G1_PENDING};
+    let sql = format!(
+        "SELECT CASE WHEN (SELECT n FROM counts WHERE k='hubs_live') < {G1_HOSTS} \
+         AND (SELECT n FROM counts WHERE k='hubs_unverified') < {G1_PENDING} \
+         THEN (SELECT count(*) FROM hubs WHERE ip >= ?1 AND ip < rtrim(?1,'.') || '/' \
+         AND {ACTIVE}) < {G1_HOSTS_PER_24} ELSE 0 END AS room"
+    );
+    has_room(db, sql, group).await
+}
+
+/// One count row, then at most three entries in the G1-only source index.
+pub async fn g1_cache_room(db: &D1Database, group: &str) -> Result<bool> {
+    use gwc_core::update::{G1_CACHES, G1_CACHES_PER_GROUP};
+    let sql = format!(
+        "SELECT CASE WHEN (SELECT n FROM counts WHERE k='caches') < {G1_CACHES} \
+         THEN (SELECT count(*) FROM caches WHERE source_group=?1) < {G1_CACHES_PER_GROUP} \
+         ELSE 0 END AS room"
+    );
+    has_room(db, sql, group).await
+}
+
+async fn has_room(db: &D1Database, sql: String, group: &str) -> Result<bool> {
+    let room = db
+        .prepare(sql)
+        .bind(&[group.into()])?
+        .first::<f64>(Some("room"))
+        .await?;
+    Ok(room == Some(1.0))
+}
+
+/// Count only successful admissions. A single UPDATE bumps both host
+/// counters from the preceding statement's `changes()`, or writes neither.
+async fn admit_g1(db: &D1Database, stmt: D1PreparedStatement, bump: &str) -> Result<bool> {
+    let results = db.batch(vec![stmt, db.prepare(bump)]).await?;
+    let Some(first) = results.first() else {
+        return Err(worker::Error::RustError(
+            "missing G1 admission result".into(),
+        ));
+    };
+    Ok(first.meta()?.and_then(|m| m.changes) == Some(1))
+}
+
+/// The preflight showed room. Recheck all caps atomically (up to 192 rows)
+/// before admitting a new or returning host. An accepted admission writes
+/// one host and two counters. A change within a slot writes only the host.
+pub async fn queue_g1(
+    db: &D1Database,
+    claim: &HubClaim,
+    now: u64,
+    plan: gwc_core::update::HubPlan,
+    existing: Option<&HubRow>,
+) -> Result<bool> {
+    use gwc_core::update::{G1_HOSTS, G1_HOSTS_PER_24, G1_PENDING, HubPlan};
+    let ip = claim.addr.ip().to_string();
+    let mut values = hub_values(&ip, claim, now).to_vec();
+    let sql = if let Some(row) = existing {
+        // A concurrent verdict must not let a stale admission bypass backoff.
+        values.extend([
+            row.status.as_str().into(),
+            opt_num(row.last_checked),
+            num(row.last_seen),
+        ]);
+        let status = if plan == HubPlan::Reregister {
+            "dead"
+        } else {
+            "unverified"
+        };
+        format!(
+            "UPDATE hubs SET port = ?2, status = '{status}', vendor = ?3, version = ?4, \
+             leaves = ?5, max_leaves = ?6, up_since = ?7, last_seen = ?8 \
+             WHERE ip = ?1 AND status = ?9 AND last_checked IS ?10 AND last_seen = ?11"
+        )
+    } else {
+        "INSERT INTO hubs (ip, port, status, source, vendor, version, leaves, max_leaves, \
+         up_since, first_seen, last_seen) \
+         SELECT ?1, ?2, 'unverified', 'update', ?3, ?4, ?5, ?6, ?7, ?8, ?8 WHERE true"
+            .into()
+    };
+    if !plan.needs_g1_slot() {
+        let result = db.prepare(sql).bind(&values)?.run().await?;
+        return Ok(result.meta()?.and_then(|m| m.changes) == Some(1));
+    }
+    values.push(gwc_core::policy::registration_group(&ip).into());
+    let mut sql = format!(
+        "{sql} AND (SELECT count(*) < {G1_HOSTS} \
+          AND count(*) FILTER (WHERE {PENDING}) < {G1_PENDING} \
+          AND count(*) FILTER (WHERE instr(ip, ?) = 1) < {G1_HOSTS_PER_24} \
+          FROM hubs WHERE {ACTIVE})"
+    );
+    if existing.is_none() {
+        sql.push_str(" ON CONFLICT (ip) DO NOTHING");
+    }
+    admit_g1(
+        db,
+        db.prepare(sql).bind(&values)?,
+        "UPDATE counts SET n=n+1 WHERE k IN ('hubs_live','hubs_unverified') AND changes()=1",
+    )
+    .await
+}
+
+/// Recheck the caps and the case-insensitive duplicate rule in one scan.
+/// The primary key alone compares paths case-sensitively. An insert writes
+/// four rows including both indexes and the cache counter.
+pub async fn insert_g1_cache(
+    db: &D1Database,
+    url: &CacheUrl,
+    vendor: &str,
+    group: &str,
+    now: u64,
+) -> Result<bool> {
+    use gwc_core::update::{G1_CACHES, G1_CACHES_PER_GROUP, MAX_PER_DOMAIN};
+    let stmt = db
+        .prepare(format!(
+            "INSERT INTO caches (url, host, status, submitted_by, first_seen, source_group) \
+             SELECT ?1, ?2, 'pending', ?3, ?4, ?5 WHERE \
+             (SELECT count(*) < {G1_CACHES} \
+              AND count(*) FILTER (WHERE url = ?1 COLLATE NOCASE) = 0 \
+              AND count(*) FILTER (WHERE host = ?2) < {MAX_PER_DOMAIN} \
+              AND count(*) FILTER (WHERE source_group = ?5) < {G1_CACHES_PER_GROUP} FROM caches) \
+             ON CONFLICT (url) DO NOTHING"
+        ))
+        .bind(&[
+            url.url.as_str().into(),
+            url.host.as_str().into(),
+            vendor.into(),
+            num(now),
+            group.into(),
+        ])?;
+    admit_g1(
+        db,
+        stmt,
+        "UPDATE counts SET n=n+1 WHERE k='caches' AND changes()=1",
+    )
+    .await
+}
+
 /// Insert a hub that registered itself, `unverified` until the cron's first
 /// successful handshake (ADR-0011), and count it, in one batch. Writes 2
 /// rows. The counter adds `changes()`, the rows the insert just changed: a
@@ -633,14 +784,23 @@ pub async fn insert_cache(
 /// `UPDATE counts` statements setting each cap counter to its true value,
 /// counted inside the cron's batch so an insert racing the cron is never
 /// erased, and written only when it differs (usually 0 rows written). Each
-/// table is scanned once (`UPDATE … FROM`). `hubs_live` counts rows that are
+/// counter scans its table once (`UPDATE … FROM`). `hubs_live` counts rows that are
 /// not `dead` (ADR-0012); `hubs_unverified` counts only `X-Try-Hubs`
 /// candidates: the 150 cap is theirs (ADR-0011).
-pub fn reconcile_counts(db: &D1Database) -> Vec<D1PreparedStatement> {
-    gwc_core::update::reconcile_sql()
-        .iter()
-        .map(|sql| db.prepare(sql))
-        .collect()
+/// In G1 these same keys count active and new/returning slots, respectively.
+pub fn reconcile_counts(db: &D1Database, g1: bool) -> Vec<D1PreparedStatement> {
+    let mut statements = gwc_core::update::reconcile_sql();
+    if g1 {
+        let reconcile = |key: &str, filter: &str| {
+            format!(
+                "UPDATE counts SET n=t.c FROM (SELECT count(*) AS c FROM hubs WHERE {filter}) AS t \
+             WHERE counts.k='{key}' AND counts.n<>t.c"
+            )
+        };
+        statements[0] = reconcile("hubs_live", ACTIVE);
+        statements[1] = reconcile("hubs_unverified", &format!("{ACTIVE} AND {PENDING}"));
+    }
+    statements.iter().map(|sql| db.prepare(sql)).collect()
 }
 
 // ------------------------------------------------------------- verifying cron
@@ -669,6 +829,8 @@ pub struct QueuedCache {
 
 /// What the cron reads before dialling.
 pub struct CronQueue {
+    /// Whether these targets belong to the separate G1 pool.
+    pub g1: bool,
     /// One queue per `verify::Class`, each in its own order.
     pub hubs: [Vec<QueuedHub>; 4],
     pub caches: Vec<QueuedCache>,
@@ -680,7 +842,7 @@ pub struct CronQueue {
 pub const QUEUE_STATEMENTS: u32 = 3;
 
 /// The hub queue (four classes, in `verify::Class` order) and the cache queue.
-fn queue_sql() -> (String, String) {
+fn queue_sql(g1: bool) -> (String, String) {
     use gwc_core::verify::{
         CACHE_RECHECK, CACHE_RETRY, HANDSHAKES_PER_RUN, PINGS_PER_RUN, RECHECK, RETRY,
     };
@@ -692,13 +854,21 @@ fn queue_sql() -> (String, String) {
              FROM hubs WHERE {filter} ORDER BY k LIMIT {HANDSHAKES_PER_RUN})"
         )
     };
+    let (new_hosts, changed_port) = if g1 {
+        (
+            "status = 'unverified' AND last_checked IS NULL",
+            " OR (status = 'unverified' AND last_checked IS NOT NULL)",
+        )
+    } else {
+        ("status = 'unverified' AND source <> 'try_hubs'", "")
+    };
     let hubs = [
-        class(0, "status = 'unverified' AND source <> 'try_hubs'", "last_seen"),
+        class(0, new_hosts, "last_seen"),
         class(
             1,
             &format!(
                 "status IN ('verified', 'alive_full') AND (last_checked IS NULL \
-                 OR last_checked <= ?1 - {RECHECK} OR (failures >= 1 AND last_checked <= ?1 - {RETRY}))"
+                 OR last_checked <= ?1 - {RECHECK} OR (failures >= 1 AND last_checked <= ?1 - {RETRY})){changed_port}"
             ),
             "COALESCE(last_checked, -1)",
         ),
@@ -729,16 +899,17 @@ fn queue_sql() -> (String, String) {
 /// scan of `caches` (at most 50 rows), with, for each row that passes its
 /// `WHERE`, a lookup of its host's rows through `caches_host` (at most 3
 /// rows each) for the newest `last_advertised` (ADR-0021); the 3 `counts`
-/// rows.
+/// rows. G1 substitutes one live count scan for the three counter rows
+/// (see ADR-0028 for its read and write estimates).
 ///
-/// A whole run, at full occupancy (500 live and 1,000 dead hubs), scans
+/// A whole G2 run, at full occupancy (500 live and 1,000 dead hubs), scans
 /// `hubs` 11 to 13 times: these four, the purge, the eviction (count and
 /// ordered scan), the live snapshot, the status counts and two reconciles,
 /// plus the purge and eviction deletes if SQLite scans for them. That is
 /// 16,500 to 19,500 rows a run, 2.4 to 2.8 million a day of the 5 million
 /// allowed, not counting the request path's live fallback; the real network
 /// (35 hubs) reads a few hundred rows a run.
-pub async fn cron_queue(db: &D1Database, now: u64) -> Result<CronQueue> {
+pub async fn cron_queue(db: &D1Database, now: u64, g1: bool) -> Result<CronQueue> {
     #[derive(Deserialize)]
     struct H {
         class: f64,
@@ -761,12 +932,18 @@ pub async fn cron_queue(db: &D1Database, now: u64) -> Result<CronQueue> {
         k: String,
         n: f64,
     }
-    let (hubs, caches) = queue_sql();
+    let (hubs, caches) = queue_sql(g1);
     let results = db
         .batch(vec![
             db.prepare(hubs).bind(&[num(now)])?,
             db.prepare(caches).bind(&[num(now)])?,
-            db.prepare("SELECT k, n FROM counts"),
+            // G1's counter includes reservations. Only non-dead rows
+            // consume room before the reserved returns are picked.
+            db.prepare(if g1 {
+                "SELECT 'hubs_live' AS k, count(*) AS n FROM hubs WHERE status <> 'dead'"
+            } else {
+                "SELECT k, n FROM counts"
+            }),
         ])
         .await?;
     let [hub_rows, cache_rows, count_rows] = results.as_slice() else {
@@ -814,6 +991,7 @@ pub async fn cron_queue(db: &D1Database, now: u64) -> Result<CronQueue> {
             .map_or(0, |(_, n)| *n)
     };
     Ok(CronQueue {
+        g1,
         hubs: queues,
         caches,
         hubs_live: count("hubs_live"),
@@ -900,6 +1078,33 @@ fn dead_cache_statements(
     Ok(stmts)
 }
 
+/// Expiry and overflow eviction share the same pool. A reserved G1
+/// return belongs to the active cap and cannot be evicted as history.
+fn history_statements(db: &D1Database, now: u64, g1: bool) -> Result<[D1PreparedStatement; 2]> {
+    use gwc_core::verify::{DEAD_MAX, DEAD_TTL, PURGE_BATCH};
+    let (dead_max, history, order) = if g1 {
+        (
+            gwc_core::update::G1_DEAD,
+            "status = 'dead' AND last_seen <= COALESCE(last_checked, 0)",
+            "failures ASC, ",
+        )
+    } else {
+        (DEAD_MAX, "status = 'dead'", "")
+    };
+    let purge = db
+        .prepare(format!(
+            "DELETE FROM hubs WHERE ip IN (SELECT ip FROM hubs WHERE {history} \
+             AND last_seen < ?1 AND COALESCE(last_checked, first_seen) < ?1 LIMIT {PURGE_BATCH})"
+        ))
+        .bind(&[num(now.saturating_sub(DEAD_TTL))])?;
+    let evict = db.prepare(format!(
+        "DELETE FROM hubs WHERE ip IN (SELECT ip FROM hubs WHERE {history} \
+         ORDER BY {order}COALESCE(last_checked, first_seen) ASC \
+         LIMIT min({PURGE_BATCH}, max(0, (SELECT COUNT(*) FROM hubs WHERE {history}) - {dead_max})))"
+    ));
+    Ok([purge, evict])
+}
+
 /// Apply a run's results in one batch (ADR-0012). Each guard is evaluated
 /// when the batch runs, not when the hub was read, so a request racing the
 /// cron wins:
@@ -908,24 +1113,31 @@ fn dead_cache_statements(
 ///   candidate (one that registered itself meanwhile stays).
 ///
 /// Writes: 1 row per verdict, deleted candidate, inserted candidate, purged
-/// or evicted row and pinged cache, and per `dead_caches` record written or
+/// or evicted row and pinged cache (deletion also removes the host index
+/// entry and, on G1, the source index entry), and per `dead_caches` record written or
 /// expired. Reads: the verdict and delete statements look rows up by primary
 /// key; the purge and the eviction each scan `hubs`, and the expiry scans
 /// `dead_caches` ([`dead_cache_statements`]).
-pub async fn apply_cron(db: &D1Database, now: u64, w: &CronWrites) -> Result<Removed> {
-    use gwc_core::verify::{CacheAction, DEAD_MAX, DEAD_TTL, PURGE_BATCH};
+pub async fn apply_cron(db: &D1Database, now: u64, w: &CronWrites, g1: bool) -> Result<Removed> {
+    use gwc_core::verify::CacheAction;
+    // A refresh received during a failed G1 dial is not an admission.
+    let checked = if g1 {
+        "CASE WHEN j.seen THEN ?2 ELSE max(?2, hubs.last_seen) END"
+    } else {
+        "?2"
+    };
     let json = |v: &serde_json::Value| JsValue::from(v.to_string());
     let mut stmts = Vec::new();
     if !w.verdicts.is_empty() {
         stmts.push(
-            db.prepare(
-                "UPDATE hubs SET status = j.status, failures = j.failures, last_checked = ?2, \
+            db.prepare(format!(
+                "UPDATE hubs SET status = j.status, failures = j.failures, last_checked = {checked}, \
                  last_seen = CASE WHEN j.seen THEN ?2 ELSE hubs.last_seen END \
                  FROM (SELECT value ->> 'ip' AS ip, CAST(value ->> 'port' AS INTEGER) AS port, \
                  value ->> 'status' AS status, CAST(value ->> 'failures' AS INTEGER) AS failures, \
                  CAST(value ->> 'seen' AS INTEGER) AS seen FROM json_each(?1)) AS j \
                  WHERE hubs.ip = j.ip AND hubs.port = j.port",
-            )
+            ))
             .bind(&[json(&serde_json::json!(w.verdicts)), num(now)])?,
         );
     }
@@ -956,18 +1168,7 @@ pub async fn apply_cron(db: &D1Database, now: u64, w: &CronWrites) -> Result<Rem
         );
     }
     let purge_at = stmts.len();
-    stmts.push(
-        db.prepare(format!(
-            "DELETE FROM hubs WHERE ip IN (SELECT ip FROM hubs WHERE status = 'dead' \
-             AND last_seen < ?1 AND COALESCE(last_checked, first_seen) < ?1 LIMIT {PURGE_BATCH})"
-        ))
-        .bind(&[num(now.saturating_sub(DEAD_TTL))])?,
-    );
-    stmts.push(db.prepare(format!(
-        "DELETE FROM hubs WHERE ip IN (SELECT ip FROM hubs WHERE status = 'dead' \
-         ORDER BY COALESCE(last_checked, first_seen) ASC \
-         LIMIT min({PURGE_BATCH}, max(0, (SELECT COUNT(*) FROM hubs WHERE status = 'dead') - {DEAD_MAX})))"
-    )));
+    stmts.extend(history_statements(db, now, g1)?);
     for c in &w.caches {
         let url: JsValue = c.url.as_str().into();
         stmts.push(match &c.action {

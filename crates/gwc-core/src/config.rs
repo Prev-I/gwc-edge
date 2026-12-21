@@ -11,6 +11,12 @@ pub const DEFAULT_COUNT: usize = 20;
 /// Largest configurable number of hosts or caches per reply.
 pub const MAX_COUNT: usize = 50;
 
+/// Default G2 verification trigger in wrangler.jsonc.
+pub const G2_CRON: &str = "*/10 * * * *";
+
+/// Opt-in G1 trigger, five minutes after G2, with its own invocation budget.
+pub const G1_CRON: &str = "5,15,25,35,45,55 * * * *";
+
 /// Validated configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -27,6 +33,8 @@ pub struct Config {
     /// `ADVERTISE=on` (ADR-0021): the cron may advertise this cache to
     /// verified caches. Off unless the value is exactly `on`.
     pub advertise: bool,
+    /// Enable classic Gnutella requests and verification in the separate G1 database.
+    pub g1: bool,
     /// `TEST_DIAL`, integration tests only (ADR-0012): where the cron dials
     /// instead of each hub IP or cache host. Loopback only; when set, a
     /// target it does not map is not dialled at all.
@@ -80,6 +88,7 @@ impl Config {
     /// | `CLIENT_DENYLIST` | `CRUX` |
     /// | `GWC_TRACE` | off; `1` turns it on |
     /// | `ADVERTISE` | off; `on` turns it on |
+    /// | `G1` | off unless `on` (requires `G1_DB` and a separate schedule) |
     /// | `TEST_DIAL` | unset; `target=127.x.y.z:port,...` (tests only) |
     ///
     /// # Errors
@@ -104,6 +113,7 @@ impl Config {
                 |v| parse_denylist(&v),
             ),
             trace: var("GWC_TRACE").is_some_and(|v| v.trim() == "1"),
+            g1: var("G1").is_some_and(|v| v.trim() == "on"),
             advertise: var("ADVERTISE").is_some_and(|v| v.trim() == "on"),
             test_dial: var("TEST_DIAL")
                 .filter(|v| !v.trim().is_empty())
@@ -150,6 +160,7 @@ mod tests {
         assert_eq!(c.canonical_url.url, "http://gwc.example.org/");
         assert_eq!((c.hostfile_count, c.urlfile_count), (20, 20));
         assert_eq!(c.denylist, ["CRUX"]);
+        assert!(!c.g1);
     }
 
     #[test]

@@ -3,6 +3,10 @@
 `gwc-edge` is a Gnutella2 Web Cache (GWebCache v2) written in Rust. It runs on
 the Cloudflare Workers Free plan and stores its state in Cloudflare D1.
 
+Classic Gnutella (G1) is an opt-in HTTP prototype. See
+[ADR-0028](docs/adr/0028-classic-gnutella.md) for the separate D1 database,
+schedule, limits and Gnutonium field check. Automated deploys remain G2-only.
+
 A GWebCache is a small HTTP service that bootstraps peer-to-peer clients:
 - G2 hubs register themselves with it;
 - clients ask it for recent hubs and for other caches.
@@ -252,7 +256,7 @@ A new cache has no hubs and no clients until others know about it.
 
   The leading `2` marks a G2-only cache.
   - **Not `M`, which marks a cache as G1 and G2.** Shareaza would then also
-    send it G1 gets, which this cache answers with nothing but its own URL.
+    send it G1 gets, which by default receive only this cache’s own URL.
   - **Give the cache time first.** Let it run for a few weeks, with
     `prod-smoke` green, before asking.
 

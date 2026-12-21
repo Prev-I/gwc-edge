@@ -37,6 +37,9 @@ pub mod route_kind {
 pub struct RequestLine<'a> {
     /// A `request_log.kind`, or one of [`route_kind`].
     pub kind: &'a str,
+    /// Selected network on a parsed request. Never log an arbitrary net parameter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub net: Option<&'a str>,
     /// Vendor code, `-` if none.
     pub client: &'a str,
     /// Version, `-` if none.
@@ -98,6 +101,7 @@ mod tests {
     fn line() -> RequestLine<'static> {
         RequestLine {
             kind: "hostfile",
+            net: None,
             client: "RAZA",
             version: "2.7.10.6",
             scheme: "http",
