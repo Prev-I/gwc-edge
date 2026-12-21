@@ -8,8 +8,18 @@
 // It sets vars.CANONICAL_URL, the D1 binding's database_id and one Custom
 // Domain route for the canonical host (ADR-0015). Comments are dropped; the
 // output is plain JSON, which wrangler reads like JSONC.
+//
+// With --instance <name> it renders a test instance beside production: its own
+// Worker, D1 databases and rate-limit namespaces, never advertising, on a host
+// that starts with <name>. (the structural guard that keeps it off production's
+// Custom Domain), and never on production's: --production-url is required with
+// it, and a host equal to production's or sharing its first label is refused.
+// `names <in.jsonc> <field> [instance]` prints one derived name (production's
+// without an instance), so deploy.sh and teardown.sh never repeat the rule.
+// Options are parsed strictly: an unknown, repeated or valueless one is an error.
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 
 /**
  * Remove // and /* *\/ comments, then trailing commas before } or ]; string
@@ -123,7 +133,68 @@ export function canonicalHost(url) {
   return host;
 }
 
-export function render(template, { canonicalUrl, databaseId, g1DatabaseId, advertise = "off" }) {
+/**
+ * The template's top-level keys the instance render understands. The instance
+ * renames the Worker, the D1 binding and the rate-limit namespaces; any other
+ * resource a template grew (KV, R2, queues, Durable Objects, services, a second
+ * D1 binding, environments...) would be shared with production, so an instance
+ * refuses it until the render learns to rename it and the key is listed here.
+ */
+const INSTANCE_TEMPLATE_KEYS = [
+  "name", "main", "compatibility_date", "workers_dev", "preview_urls", "build",
+  "d1_databases", "vars", "ratelimits", "triggers", "observability",
+];
+
+/** Suffixes the project already uses on its own names. */
+const RESERVED_INSTANCES = ["g1"];
+/** The test instance's rate-limit namespaces: production's ids plus this. One instance at a time. */
+const NAMESPACE_OFFSET = 100;
+
+/**
+ * Every name a deployment uses, from the template's Worker and database names
+ * and the optional instance. No instance: production's names, unchanged.
+ * The one place the naming rule lives.
+ */
+export function instanceNames({ worker, database }, instance) {
+  if (instance === undefined) {
+    return { worker, database, g1Database: `${database}-g1`, namespaceOffset: 0, hostPrefix: null };
+  }
+  if (!/^[a-z][a-z0-9]{1,15}$/.test(instance)) {
+    throw new Error(`instance name must match ^[a-z][a-z0-9]{1,15}$: ${instance}`);
+  }
+  if (RESERVED_INSTANCES.includes(instance)) {
+    throw new Error(`instance name is reserved: ${instance}`);
+  }
+  return {
+    worker: `${worker}-${instance}`,
+    database: `${database}-${instance}`,
+    g1Database: `${database}-${instance}-g1`,
+    namespaceOffset: NAMESPACE_OFFSET,
+    hostPrefix: `${instance}.`,
+  };
+}
+
+/**
+ * A test instance's host must start with its name and must not be production's
+ * host or share its first label: the Custom Domain wrangler attaches replaces
+ * whatever Worker held that host, so this is the boundary that keeps a test
+ * deploy off production. productionUrl is validated like any canonical URL.
+ */
+export function checkInstanceHost(host, prefix, productionUrl) {
+  if (!productionUrl) throw new Error("a test instance needs the production URL (GWC_PRODUCTION_URL)");
+  const production = canonicalHost(productionUrl);
+  if (host === production || host.split(".")[0] === production.split(".")[0]) {
+    throw new Error(`the host of a test instance must not be production's or share its first label: ${host}`);
+  }
+  if (!host.startsWith(prefix)) {
+    throw new Error(`the host of a test instance must start with ${prefix}: ${host}`);
+  }
+}
+
+export function render(
+  template,
+  { canonicalUrl, databaseId, g1DatabaseId, advertise = "off", instance, productionUrl },
+) {
   const config = JSON.parse(stripJsonc(template));
   const host = canonicalHost(canonicalUrl);
   if (!/^[0-9a-f-]{36}$/.test(databaseId)) {
@@ -135,19 +206,43 @@ export function render(template, { canonicalUrl, databaseId, g1DatabaseId, adver
   config.vars = { ...config.vars, CANONICAL_URL: canonicalUrl, ADVERTISE: advertise };
   const db = config.d1_databases?.find((d) => d.binding === "DB");
   if (!db) throw new Error("no D1 binding named DB");
+  const names = instanceNames({ worker: config.name, database: db.database_name }, instance);
+  if (instance !== undefined) {
+    if (advertise === "on") throw new Error("a test instance never advertises");
+    const shared = Object.keys(config).filter((k) => !INSTANCE_TEMPLATE_KEYS.includes(k));
+    if (shared.length > 0 || config.d1_databases.length !== 1) {
+      throw new Error(
+        `a test instance renames only the Worker, the DB binding and the rate limits; the template also has: ${[
+          ...shared,
+          ...(config.d1_databases.length !== 1 ? ["more than one d1_databases entry"] : []),
+        ].join(", ")}`,
+      );
+    }
+    checkInstanceHost(host, names.hostPrefix, productionUrl);
+    config.name = names.worker;
+    db.database_name = names.database;
+    for (const r of config.ratelimits ?? []) {
+      if (!/^[0-9]+$/.test(String(r.namespace_id))) {
+        throw new Error(`rate-limit namespace_id is not an integer: ${r.namespace_id}`);
+      }
+      r.namespace_id = String(Number(r.namespace_id) + names.namespaceOffset);
+    }
+  }
   db.database_id = databaseId;
-  if (g1DatabaseId) {
+  if (g1DatabaseId !== undefined) {
     if (!/^[0-9a-f-]{36}$/.test(g1DatabaseId) || databaseId === g1DatabaseId) {
       throw new Error("G1 needs a distinct D1 database id");
     }
     config.d1_databases.push({
       ...db,
       binding: "G1_DB",
-      database_name: db.database_name + "-g1",
+      database_name: names.g1Database,
       database_id: g1DatabaseId,
     });
     config.ratelimits.push({
-      name: "G1_GROUP_LIMITER", namespace_id: "4803", simple: { limit: 4, period: 60 },
+      name: "G1_GROUP_LIMITER",
+      namespace_id: String(4803 + names.namespaceOffset),
+      simple: { limit: 4, period: 60 },
     });
     config.vars.G1 = "on";
     config.triggers.crons.push("5,15,25,35,45,55 * * * *");
@@ -158,20 +253,50 @@ export function render(template, { canonicalUrl, databaseId, g1DatabaseId, adver
   return JSON.stringify(config, null, 2) + "\n";
 }
 
+function names(argv) {
+  const [input, field, ...more] = argv;
+  const instance = more.length === 1 ? more[0] : undefined; // "" is an error, not production
+  if (!input || !field || more.length > 1) throw new Error("usage: names <in.jsonc> <field> [instance]");
+  const config = JSON.parse(stripJsonc(readFileSync(input, "utf8")));
+  const db = config.d1_databases?.find((d) => d.binding === "DB");
+  if (!db) throw new Error("no D1 binding named DB");
+  const all = instanceNames({ worker: config.name, database: db.database_name }, instance);
+  if (!Object.hasOwn(all, field)) throw new Error(`unknown name: ${field}`);
+  process.stdout.write(`${all[field]}\n`);
+}
+
 function main(argv) {
-  const [input, output, ...rest] = argv;
-  const opt = (name) => {
-    const i = rest.indexOf(name);
-    if (i < 0 || !rest[i + 1]) throw new Error(`missing ${name}`);
-    return rest[i + 1];
-  };
-  // Optional, unlike the others: absent means off.
-  const adv = rest.indexOf("--advertise");
+  const { values, positionals, tokens } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    tokens: true,
+    options: {
+      "canonical-url": { type: "string" },
+      "database-id": { type: "string" },
+      "g1-database-id": { type: "string" },
+      advertise: { type: "string" },
+      instance: { type: "string" },
+      "production-url": { type: "string" },
+    },
+  });
+  const seen = new Set();
+  for (const t of tokens) {
+    if (t.kind !== "option") continue;
+    if (seen.has(t.name)) throw new Error(`repeated option --${t.name}`);
+    seen.add(t.name);
+  }
+  if (positionals.length !== 2) throw new Error("usage: <in.jsonc> <out.json> --canonical-url ... --database-id ...");
+  for (const required of ["canonical-url", "database-id"]) {
+    if (values[required] === undefined) throw new Error(`missing --${required}`);
+  }
+  const [input, output] = positionals;
   const text = render(readFileSync(input, "utf8"), {
-    canonicalUrl: opt("--canonical-url"),
-    databaseId: opt("--database-id"),
-    g1DatabaseId: rest.includes("--g1-database-id") ? opt("--g1-database-id") : undefined,
-    ...(adv >= 0 ? { advertise: opt("--advertise") } : {}),
+    canonicalUrl: values["canonical-url"],
+    databaseId: values["database-id"],
+    g1DatabaseId: values["g1-database-id"],
+    ...(values.advertise !== undefined ? { advertise: values.advertise } : {}),
+    instance: values.instance,
+    productionUrl: values["production-url"],
   });
   writeFileSync(output, text);
 }
@@ -179,7 +304,9 @@ function main(argv) {
 // Run as a script, not when imported by the tests.
 if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {
   try {
-    main(process.argv.slice(2));
+    const argv = process.argv.slice(2);
+    if (argv[0] === "names") names(argv.slice(1));
+    else main(argv);
   } catch (e) {
     console.error(`render-config: ${e.message}`);
     process.exit(1);
