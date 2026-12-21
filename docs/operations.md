@@ -37,12 +37,24 @@ A disabled or invalid G1 configuration on a G1 trigger logs
 `ip:full` and `url:full` indicate capacity refusals. `ip:race` and
 `url:race` mean the guarded write lost a race after the initial checks.
 `ip:no_counter` and `url:no_counter` mean a row of the `counts` table is
-missing from `G1_DB`. That is a damaged database, not a full pool: the
-request is refused without a write and without degrading, so every G1
-registration ends this way until the row is back. The cron's recount only
-updates rows that exist and does not repair it. Insert the row with
-`INSERT INTO counts (k, n) VALUES ('<key>', 0)` and the next G1 run
-recounts it.
+missing from `G1_DB`. That is a damaged database, not a full pool. The
+admission part that needs the row is refused without a write and without
+degrading the request, so every registration of that kind ends this way
+until the row is back. Only that part is affected: the other part of a
+combined update, and the refresh of a host that already holds a slot, still
+proceed, and the sampled post-response count can still write.
+
+The cron's recount only updates rows that exist and does not repair a
+missing one. Insert the row at its cap, not at zero: `hubs_live` at 64,
+`hubs_unverified` at 12 and `caches` at 24.
+
+```sql
+INSERT INTO counts (k, n) VALUES ('hubs_live', 64);
+```
+
+The admission guard trusts these rows, so a row restored below the real
+count would let registrations past a cap until the next run. At the cap the
+guard refuses until the next G1 run recounts the row down from the table.
 
 Before enabling G1, record the busiest hour of a G2-only baseline week
 for each account metric below. Use these measured reserves in the
@@ -294,6 +306,11 @@ would cost the cache its place in their lists (ADR-0002).
 - Symptom: request lines with `rate_limit: "unavailable"`, one
   `rate_limiter_unavailable` warning per binding and isolate; or, with the binding
   working, a rising request count from few clients with no `limited` lines.
+- On G1 an update meets two limits, its address and then its /24 or /48
+  group (`G1_GROUP_LIMITER`, four a minute). With only the address binding
+  unavailable the group still counts and can refuse: that request is
+  `rate_limited` with no `rate_limit: "unavailable"` on its line. The group
+  is then the only limit, so one address can use up its four a minute.
 - What it can cost, with no limiter at all:
   - **Gets** read the snapshot, 0 or 1 row each, and write nothing but the
     sampled counter. The 100,000 requests a day are the binding limit, well

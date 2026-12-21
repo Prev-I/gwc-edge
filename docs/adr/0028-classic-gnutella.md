@@ -66,11 +66,13 @@ own order: the most failures, then the most recent check. It is part of
 the existing eviction statement, so the cron's ledger does not change for
 either network. The statement deletes the union of the two rules, at most
 100 rows a run. Where both apply, the global overflow is counted before the
-/24 trimming, so a run can evict a few rows more than the final state
-needs. A /24 that holds 128 dead rows takes two runs to reach 8. Only the
-cron creates dead rows, and each run trims in the same batch, so between
-runs a /24 holds at most 8 dead rows and its 2 active hosts. That bounds
-the range scan of a refusal (Admission and concurrency).
+/24 trimming, so a run can evict more rows than the final state needs, by
+at most the rows the /24 rule trimmed that run. When more than 100 rows
+qualify, which 100 go is not specified: all of them qualify. A /24 that
+holds 128 dead rows takes two runs to reach 8. Only the cron creates dead
+rows, and each run trims in the same batch, so between runs a /24 holds at
+most 8 dead history rows and its 2 active hosts. That bounds the range scan
+of a refusal (Admission and concurrency).
 
 Allow 24 URLs, at most three per cache hostname and three per submitting
 IPv4 /24 or IPv6 /48 across hostnames. Migration 0004 stores only a prefix
@@ -82,9 +84,11 @@ The G1 update limiter allows one attempt per minute per address (IPv6
 one group fill its three URL slots and retry once. The group is checked
 unless the address was limited, so one noisy address cannot drain it. A
 failed address binding does not skip it: the two results combine as
-limited if either is, otherwise unchecked if either is. Limits are
-approximate, local to a data centre and fail open if a binding is
-unavailable. The warning for an unavailable binding names each binding
+limited if either is, otherwise unchecked if either is. While the address
+binding fails nothing is counted per address, so every request from a /24
+counts against its group and one address can use up its four a minute.
+Limits are approximate, local to a data centre and fail open if a binding
+is unavailable. The warning for an unavailable binding names each binding
 once per isolate, so a missing `G1_GROUP_LIMITER` is not hidden by another
 binding's warning.
 
@@ -104,8 +108,12 @@ When there is room, the admission statement rechecks the caps. For a host
 it reads the two counter rows by primary key and the /24's range, not
 the `hubs` table. The counters can only overstate. Every admission bumps
 them in its own batch, and the cron recounts them in its batch, so a
-counter is never lower than the rows it counts between cron runs. The
-batch is one transaction, which keeps the recheck atomic. For a URL it
+counter is never lower than the rows it counts between cron runs. That
+holds while every statement that makes a row active or pending bumps them
+in the same batch. A cron verdict is applied only to a row that still holds
+an active slot, so two runs that overlap cannot list again a row the other
+has failed, which would leave the counters low. The batch is one
+transaction, which keeps the recheck atomic. For a URL it
 scans the at most 24 `caches` rows, comparing URLs case-insensitively so
 two concurrent submissions differing only in path case share one slot.
 Only a successful change increments the applicable
@@ -114,6 +122,40 @@ admission or verdict can win after the first read. Log that as `race`,
 separately from a `full` refusal. The snapshot batch reconciles all three
 counts every run. Between a failed verification and reconciliation a
 freed slot can briefly look occupied.
+
+### Residual risks
+
+- **The host guard trusts the counters.** `hubs_live` and `hubs_unverified`
+  may overstate until the cron's recount and must never understate. That
+  holds while every statement that makes a G1 row active or pending bumps
+  them in the same batch (the comment at `ACTIVE` in `store.rs` says so).
+  Two things can break it. An operator can restore a missing row below the
+  real count: the runbook restores it at its cap, so the guard refuses until
+  the next run recounts it down. Two cron runs can overlap: a verdict now
+  applies only to a row that still holds an active slot, so a stale success
+  cannot list a row the other run has failed.
+- **Recycling.** An evicted history row registers again with no backoff. With
+  8 rows kept per /24, about 10 addresses of a /24 can take turns, and the 2
+  active slots per /24 bound how many are pending at once. Six such /24s,
+  about 60 addresses, can keep the 12 pending slots full, so honest new hosts
+  read `full`. It costs availability, not budget. The global rule alone left
+  about 140 addresses (128 history rows and 12 pending slots).
+- **Over-eviction** is at most the rows the /24 rule trims in that run. When
+  more than 100 rows qualify, which 100 go is not specified, and each is
+  eligible.
+- **The sort key** assumes non-negative integers of at most 19 digits and
+  IPv4 addresses, and breaks ties by address text.
+- **The join order** of `FROM hubs, crowded` is the planner's choice. Either
+  order is bounded by the table (192 rows) and by the crowded prefixes (each
+  needs 9 history rows, out of about 140).
+- **Local figures.** The read figures here come from local D1. The deployed
+  `rows_read` and the query plan of the eviction are confirmed by the abuse
+  drill.
+- **Whole runs read more than their scans count.** A run at full occupancy
+  that applied verdicts and evicted rows measured 3,130 to 3,248 reads in
+  local D1, against the 3,072 the table allows (16 scans of 192 rows). At
+  3,248 on every run that is 25,344 reads a day more than the table counts,
+  inside the margin.
 
 ## Trying the prototype
 
@@ -184,25 +226,32 @@ a fresh IP and hostname. Allow 16 reads for a typical combined refusal,
 including up to three same-host rows and a dead-URL lookup.
 
 A subnet lookup also visits any dead history in that /24, and the active
-hosts there. Once the cron has trimmed the /24 that is at most 8 dead rows
-plus 2 active hosts. The same script measured **45 reads** for a host
-refused in a /24 holding 40 dead rows before the cron ran and **13** after
-one run kept 8 of them, with the two counters and the host lookup included.
-Before the per-/24 allowance all 128 records could share the prefix, and a
-refusal read about 130. A /24 of 128 dead rows takes two runs to trim
-(100 rows at most per run). At four attempts per minute in one data
-centre, sustained all day, a crowded /24 costs 5,760 × 13 = 74,880 reads
-per day, and one more such /24 in another data centre costs the same
-again. A global refusal skips this range entirely.
+hosts there. Once the cron has trimmed the /24 that is at most 8 dead history
+rows plus 2 active hosts. The same script measured **45 reads** for a host
+refused in a /24 holding 39 dead rows, 2 active hosts and a reserved return
+before the cron ran, and **14** after one run kept 8 of the dead rows, with
+the two counters and the host lookup included. The cap lets only 2 active
+rows into a /24, so the third that the test adds costs one read the cap would
+not: 13 at the cap. Before the per-/24 allowance all 128 records could share
+the prefix, and a refusal read about 130. A /24 of 128 dead rows takes two
+runs to trim (100 rows at most per run). At four attempts per minute in one
+data centre, sustained all day, a crowded /24 refused on its host costs
+5,760 × 13 = 74,880 reads per day. An update that also carries a `url=`
+costs more. The script measured 15 reads with a URL the full pool refuses,
+14 for the host and 1 for the URL. A URL that goes further can read three
+same-host rows, a dead-URL record, its own row and a counter, so allow 7 for
+the URL and 20 in all: 5,760 × 20 = 115,200 reads per day. One more such /24
+in another data centre costs the same again. A global refusal skips this
+range entirely.
 
 A successful host admission now reads the two counters and the /24's range
 twice (preflight and guard), plus the host lookup and the counter update
 that follows. In local D1 it measured **13 reads** with 63 active hosts and
 128 dispersed dead records (201 before the guard read the counters), and
-**29 reads** in a /24 at its allowance of one active host and 8 dead rows.
-Each row of the /24 is read twice, so a few rows not yet trimmed add 2 each:
-the estimate allows 32. A lost race at the guard measured 8 when the
-counters are full and 29 to 31 inside a /24 at its limits (2 active, 8
+**29 reads** in a /24 at its allowance of one active host and 8 dead
+history rows. Each row of the /24 is read twice, so a few rows not yet
+trimmed add 2 each: the estimate allows 32. A lost race at the guard measured 8 when the
+counters are full and 29 to 33 inside a /24 at its limits (2 or 3 active, 8
 dead), against 200 when the guard scanned `hubs`. A URL still scans up
 to 24 `caches` rows in its guard: allow 40 per URL (24 plus 16). The
 estimates assume 12 host and two URL replacements per run, with no
@@ -210,14 +259,18 @@ additional lost races.
 
 The eviction statement now also ranks the history of each /24 every run.
 In local D1 at full occupancy (64 active hosts, 128 dead hosts in 128
-/24s) it reads **517 rows**, against 194 for the global overflow alone.
-The extra 323 is the grouping scan that finds /24s over their allowance.
-A run that trims a crowded /24 reads more: 1,300 rows for the first run
-on 128 dead rows in one /24 (100 deleted), 380 for the second (20
-deleted) and 157 once 8 are left. A ranked scan with a window function
-cost 965 rows at full occupancy, because D1 counts the rows a window
-reads again, so the statement uses none. The expiry statement is unchanged
-at 194. The 14 host scans per run below become 16.
+/24s) it reads **517 rows** when it evicts nothing, against 194 for the
+global overflow alone. The extra 323 is the grouping scan that finds /24s
+over their allowance. A run that evicts reads more, for the rows it
+deletes: with 12 evicted, the replacements the estimates assume, it read
+942 rows against 584 for the global rule alone, and 1,002 when it also
+trimmed a /24 (17 deleted). A run that trims a crowded /24 reads more
+still: 1,300 rows for the first run on 128 dead rows in one /24 (100
+deleted), 380 for the second (20 deleted) and 157 once 8 are left. A ranked
+scan with a window function cost 965 rows at full occupancy, because D1
+counts the rows a window reads again, so the statement uses none. The
+expiry statement is unchanged at 194. The 14 host scans per run below
+become 16.
 
 | G1 read allowance with churn and refusals | Rows/day |
 |---|---:|
@@ -231,17 +284,56 @@ at 194. The 14 host scans per run below become 16.
 | Approximate total | 686,144 |
 
 Together with ADR-0012's 2.8 million G2 reads this leaves about 1.51
-million of the shared five million, and about 1.44 million with one
-crowded /24 refused all day in one data centre. A stalled cron,
-concentrated churn, outages, floods and operator queries can change these
-estimates.
+million of the shared five million, and about 1.40 million with one
+crowded /24 refused all day in one data centre (1,513,856 − 115,200 =
+1,398,656). A stalled cron, concentrated churn, outages, floods and
+operator queries can change these estimates.
+
+### Before switching G1 on
+
+This ADR stays proposed, and G1 stays off in production, until the owner
+decides. Four gates come before the switch, in this order.
+
+1. **A G2-only baseline.** A week of hourly account usage with G2 alone, and
+   the CPU per schedule, recorded as the reserves in the
+   [runbook](../operations.md#optional-g1-monitoring).
+2. **The abuse drill on a test deployment.** A test deployment in the
+   production account draws on G2's daily quota, so run it when the baseline
+   shows room and watch the account's usage while it runs. Check each of
+   these, and record the billed `rows_read` and `rows_written` beside the
+   local figure given above. If one exceeds its allowance, recompute the
+   estimates before the switch.
+   - A global refusal: both pools full.
+   - The prefix caps: a /24 at 2 hosts, and 3 URLs per submitting prefix.
+   - A concentrated /24, before and after one cron run.
+   - Admission, including a /24 that is full.
+   - A lost race at the guard.
+   - The eviction at full occupancy, with `EXPLAIN QUERY PLAN` run on the
+     deployed D1.
+   - The recycle case: 8 history rows with 2 failures or more in one /24,
+     then one failing address in it. Its row goes in the same run, and the
+     /24 still has at most 2 active slots.
+   - A missing counter row and its repair: `no_counter`, the row inserted at
+     its cap, and the next G1 run recounting it down.
+
+   Rehearse the switch-off and time it, from the redeploy without
+   `GWC_G1_DATABASE_ID` to the G1 trigger being gone.
+3. **The Gnutonium 2.3.0 test** under *Trying the prototype*.
+4. **A soak.** It needs the deploy path settled first: the GitHub workflow
+   deploys G2 only, so its next deploy disables a manual opt-in. Then run
+   with G1 on for a week and watch:
+   - the rate of `ip:race`;
+   - any `no_counter`;
+   - `rate_limiter_unavailable` naming `G1_GROUP_LIMITER`;
+   - `evicted` per `cron_g1` run: the estimates assume 12, and 100 is the
+     batch limit, which means saturation;
+   - account reads against the estimate above.
 
 ### When to switch G1 off
 
-Before enabling G1, measure a week of hourly account usage with G2 alone,
-check CPU per schedule and repeat the refusal test on a test deployment.
-For each daily quota, reserve the busiest hour measured during that week
-as a buffer for disabling G1. Record the measured reserves in the runbook.
+For each daily quota, reserve the busiest hour measured in the baseline
+week as a buffer for disabling G1. Record the measured reserves in the
+runbook.
 
 At each UTC hour, project account usage through midnight as usage since
 00:00 UTC plus the last hour's usage times the hours remaining. If any
