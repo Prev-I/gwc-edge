@@ -2,6 +2,9 @@
 
 One file per decision, numbered in the order they were taken. A decision is
 changed by a new record that supersedes the old one, never by editing it.
+The only edits an accepted record takes are its status line, cross-references
+to records that amend or supersede it, and dated notes correcting a fact; its
+decision text stays as it is.
 
 A record may first be *proposed* in a pull request. Until it is accepted or
 rejected it is not a decision, and may be revised. Its status line then changes

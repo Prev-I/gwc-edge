@@ -262,8 +262,9 @@ two failures delete the cache from the client.
 - Symptom: `outcome: degraded` lines and `d1_error` lines; `/healthz` `database: error`;
   `health` counts rising in `/stats` once D1 is back.
 - Effect: clients still get a successful reply (pong and the cache's own URL),
-  with only the hubs the isolate still remembers, and none once they are
-  2 hours old (ADR-0007, `docs/protocol.md`). Nothing to do but wait for
+  with only the hubs and caches the isolate still remembers from its last
+  snapshot; a hub drops out 2 hours after it was last seen (ADR-0007,
+  `docs/protocol.md`). Nothing to do but wait for
   00:00 UTC; then find what used the budget (`d1_ms`, request volume by
   `kind`).
 

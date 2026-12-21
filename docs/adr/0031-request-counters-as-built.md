@@ -23,12 +23,13 @@ This record describes the counters as they are built:
   with probability 1 in 8. For 100,000 counted requests the expected number
   of writes is 12,500, with a standard deviation of about 105. That is an
   expectation, not a cap.
-- **Client totals.** `/stats` sums `request_log` over the last 24 hours in
-  SQL (`store::totals`). Nothing reads or writes `clients_seen`. Migration
+- **Client totals.** The cron's hourly render sums `request_log` over the
+  last 24 hours in SQL (`store::totals`), and `/stats` serves that document. Nothing reads or writes `clients_seen`. Migration
   0001 created it, and its comment still says the cron derives it.
 - **No expiry.** Nothing deletes `request_log` rows. The table grows by the
-  number of distinct keys seen each hour. Reads stay bounded, because
-  `store::totals` reads only the window's hours through the primary key.
+  number of distinct keys seen each hour. Reads do not grow with the table's
+  age: `store::totals` reads only the window's hours through the primary
+  key.
 
 ## Consequences
 - The write budget holds on average. A day at the request ceiling writes

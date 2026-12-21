@@ -11,8 +11,9 @@ degraded and skips every later D1 call in that request.
 One call on the request path has been handled differently from the start.
 When the stored hostfile snapshot is missing, stale or unparsable, a get
 builds a snapshot from a live read of `hubs` and `caches` (ADR-0003). It then
-writes that snapshot back, so that the next requests read one row instead of
-scanning (`gwc::load_hostfile`, `store::write_back_snapshot`). The reply is
+writes it back over a missing or stale row, so that the next requests read
+one row instead of scanning; a fresh row this build cannot parse is left
+alone (`gwc::load_hostfile`, `store::write_back_snapshot`). The reply is
 built from the live read and does not depend on the write.
 
 `AGENTS.md` and the code describe this exception. ADR-0007 did not.

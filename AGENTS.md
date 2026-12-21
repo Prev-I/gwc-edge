@@ -64,9 +64,9 @@ After changing `mise.toml`, run `mise lock` and commit both `mise.lock` and
 `mise.lock` no longer references. The stable Rust version is repeated in
 `.github/workflows/ci.yml` (both `install_args` and the toolchain check),
 `.github/workflows/deploy.yml` and the README's install line: change them in
-the same commit. Two workflow steps use the runner's own tools on purpose:
-the deploy gate (`scripts/ci-gate.mjs`, ADR-0018) and the `prod-smoke`
-workflow's `scripts/smoke.sh --prod`.
+the same commit. Two workflows use the runner's own tools on purpose: the
+deploy gate's step (`scripts/ci-gate.mjs`, ADR-0018) and the `prod-smoke`
+workflow (`scripts/smoke.sh --prod`, and `gh` for its issue).
 
 ```bash
 rustc --version                      # the stable version mise.toml pins
@@ -144,7 +144,8 @@ every deploy.
   in SQL by the cron. `crates/gwc-worker/src/store.rs` runs the Worker's D1
   statements and states each one's cost; the shared counter statements are
   in `gwc_core::update` and the seed statements in `gwc_core::seed`. The
-  header of migration 0001 states the rules.
+  header of migration 0001 states the original rules; where it differs,
+  `store.rs` and the ADRs win.
 - **Stay inside one invocation's budget:** 10 ms CPU, 50 D1 queries, 50 external
   subrequests, 6 simultaneous connections (TCP sockets included). The 10 ms is
   for the request's own work: a fresh isolate's start-up appears inside
@@ -160,8 +161,8 @@ every deploy.
   `last_checked`, or resets `failures`**; no request deletes a row
   (ADR-0012).
 - **A request never contacts a hub or a submitted cache.** Verification runs
-  only in the cron; the request path does no network I/O beyond D1 and the
-  Rate Limiting binding (ADR-0013).
+  only in the cron. The request path calls nothing beyond D1, the Rate
+  Limiting binding and the Cache API (ADR-0013).
 - **Keep the admission and reply guards:** a hub registers only from its own
   address (`CF-Connecting-IP` equals `ip=`), an update for a hub row seen
   less than 30 minutes ago writes nothing (`update::COALESCE`), and a reply
@@ -172,9 +173,9 @@ every deploy.
   limited request still gets a successful protocol reply, without data
   (ADR-0002).
 - **Advertising is opt-in** (ADR-0021): `ADVERTISE` stays `"off"` in the
-  committed `wrangler*.jsonc` files; a core test checks `wrangler.jsonc`.
+  committed `wrangler*.jsonc` files; core tests check both.
 - **Hostname validation has one set of cases.** `gwc_core::cache_url` and
-  `scripts/render-config.mjs` both run
+  `scripts/render-config.mjs` are tested against the same cases,
   `crates/gwc-core/testdata/hostnames.json`; change the rule in both and add
   the case there (ADR-0017).
 - **Never paste `wrangler tail` output** into an issue, a pull request or a
