@@ -92,7 +92,7 @@ In the dashboard: Workers & Pages → gwc-edge → Observability → Events. Fil
 | `client`, `version` | From the query; `-` when absent. |
 | `scheme` | `http` or `https`. |
 | `outcome` | `ok`, `rate_limited` (over a per-source limit: kind `limited`), `denied`, `degraded`, `malformed`. |
-| `rate_limit` | Only `unavailable`, and only on a request that should have been rate limited but was let through because the Rate Limiting binding was missing or failed (fail-open, ADR-0005). Absent otherwise. |
+| `rate_limit` | Only `unavailable`, on a request that at least one Rate Limiting binding could not check because it was missing or failed (fail-open, ADR-0005). Absent otherwise, and absent on a request another limiter refused. |
 | `hosts_sent`, `caches_sent` | `h|` lines, and `u|` lines other than the cache's own. |
 | `d1_ms` | Time spent waiting on D1. |
 | `cf_colo` | Cloudflare data centre. |
@@ -139,7 +139,8 @@ No line carries the requester's address.
   guarded update. The update applies only to a row that still holds an active
   slot (ADR-0028), so a row that another run already made dead can show
   `now: "verified"` and an `ip` here while the stored row stays dead. The
-  table, not this line, says what was applied.
+  `cron_g1` run's `verified`, `alive_full` and `dead` counts come from the
+  same proposed verdicts. The table, not these lines, says what was applied.
 - `{"kind":"cron_cache",…}`: one per cache pinged: `url`, `result`
   (`verified`, `failed`, `deleted`). A `deleted` URL is recorded in
   `dead_caches`, and its submissions and seeds are declined for 48 hours

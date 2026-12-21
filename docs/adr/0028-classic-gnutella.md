@@ -114,7 +114,7 @@ it reads the two counter rows by primary key and the /24's range, not
 the `hubs` table. The counters can only overstate. Every admission bumps
 them in its own batch, and the cron recounts them in its batch, so a
 counter is never lower than the rows it counts between cron runs. That
-holds while every statement that makes a row active or pending bumps them
+holds while every statement that makes a row newly active or pending bumps them
 in the same batch. A cron verdict is applied only to a row that still holds
 an active slot, so two runs that overlap cannot list again a row the other
 has failed, which would leave the counters low. The batch is one
@@ -132,7 +132,7 @@ freed slot can briefly look occupied.
 
 - **The host guard trusts the counters.** `hubs_live` and `hubs_unverified`
   may overstate until the cron's recount and must never understate. That
-  holds while every statement that makes a G1 row active or pending bumps
+  holds while every statement that makes a G1 row newly active or pending bumps
   them in the same batch (the comment at `ACTIVE` in `store.rs` says so).
   Two things can break it. An operator can restore a missing row below the
   real count: the runbook restores it at its cap, so the guard refuses until
@@ -151,8 +151,9 @@ freed slot can briefly look occupied.
   the soak). If an overlap is seen, carry the queued row's `first_seen` and
   `last_checked` through the G1 verdict and guard the update on them before
   switching G1 on.
-- **A rejected verdict still appears in `cron_hub`.** The line is written
-  from the verdict the run proposed, before the guarded update. A row that
+- **A rejected verdict still appears in `cron_hub`** and in the run's
+  `verified`, `alive_full` and `dead` counts. Both are written from the
+  verdicts the run proposed, before the guarded update. A row that
   another run made dead can log `now: "verified"` and its address while the
   stored row stays dead. The table is the record of what was applied; the
   runbook says so next to `cron_hub`.
@@ -264,9 +265,9 @@ data centre, sustained all day, a crowded /24 refused on its host costs
 costs more. The script measures that combined refusal in the same
 crowded /24 (the fixture, 14 reads for the host) with a URL the full pool
 refuses: **15 reads**, 1 more than the host alone. A URL that gets further
-reads, before the pool check, up to 2 rows of the same host (a third ends the
-request as `domain_full`), 1 `dead_caches` record, the `caches` counter and up
-to 3 entries of the submitting group: 7 in all. The estimate allows 7 for the
+reads up to 2 rows of the same host (a third ends the request as
+`domain_full`) and 1 `dead_caches` record, then in the pool check the `caches`
+counter and up to 3 entries of the submitting group: 7 in all. The estimate allows 7 for the
 URL on top of the 13 a host costs at the cap, so 20: 5,760 × 20 = 115,200
 reads per day. One more such /24
 in another data centre costs the same again. A global refusal skips this
@@ -330,8 +331,8 @@ decides. Four gates come before the switch, in this order.
    [runbook](../operations.md#optional-g1-monitoring).
 2. **The abuse drill on a test deployment.** Use an isolated Worker, route
    and disposable databases of their own. `scripts/deploy.sh` resolves the
-   configured database names and deploys the configured Worker, so run
-   against production's names and it replaces production. A test deployment
+   configured database names and deploys the configured Worker, so a run
+   with production's names replaces production. A test deployment
    in the production account draws on G2's daily quota, so run it when the
    baseline shows room and watch the account's usage while it runs. Check each of
    these, and record the billed `rows_read` and `rows_written` beside the
