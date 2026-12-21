@@ -1137,13 +1137,16 @@ fn history_sql(g1: bool) -> (String, String) {
         // at most PURGE_BATCH rows go. (a) is the global overflow beyond
         // G1_DEAD, the least valuable first. (b) lets a /24 keep only its
         // G1_DEAD_PER_24 most valuable rows: most failures, then most
-        // recent check. `key` sorts in that order, with the address last to
-        // break ties. For each /24 over its allowance, `cut` is the key of
-        // the last row it keeps, and the rows below it go. A window
-        // function ranks the same rows, but D1 counts every row it reads
-        // again: 965 reads a run at full occupancy against 517 here.
+        // recent check. `key` sorts in that order, with the address text last
+        // to break ties. It assumes non-negative integers: SQLite's width is
+        // a minimum, so 19 digits, the most an `INTEGER` holds, keep the text
+        // order equal to the numeric one. G1 hosts are IPv4 only, so the
+        // address part is a dotted quad. For each /24 over its allowance,
+        // `cut` is the key of the last row it keeps, and the rows below it
+        // go. A window function ranks the same rows, but D1 counts every row
+        // it reads again: 965 reads a run at full occupancy against 517 here.
         let keep = G1_DEAD_PER_24 - 1;
-        let key = "printf('%010d%010d%s', failures, COALESCE(last_checked, first_seen), ip)";
+        let key = "printf('%019d%019d%s', failures, COALESCE(last_checked, first_seen), ip)";
         let evict = format!(
             "WITH crowded AS MATERIALIZED (SELECT p, (SELECT {key} FROM hubs \
              WHERE ip >= p AND ip < rtrim(p, '.') || '/' AND {history} \
@@ -1370,6 +1373,12 @@ mod tests {
         );
         assert!(evict.contains("GROUP BY p HAVING count(*) > 8"), "{evict}");
         assert!(evict.contains("LIMIT 1 OFFSET 7"), "{evict}");
+        assert!(
+            evict.contains(
+                "printf('%019d%019d%s', failures, COALESCE(last_checked, first_seen), ip)"
+            ),
+            "{evict}"
+        );
         assert!(evict.contains("- 128)"), "{evict}");
         assert!(evict.ends_with("LIMIT 100)"), "{evict}");
     }
