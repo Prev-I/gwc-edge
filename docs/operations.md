@@ -169,7 +169,7 @@ invocation log.
 
 | Field | Meaning |
 |---|---|
-| `hubs.served` | Hubs a hostfile lists now: `verified` plus `alive_full`. |
+| `hubs.served` | Hubs a hostfile could list at the last cron run: `verified` and `alive_full` hubs seen within the 2 h listing window, before a reply's count limit and its /24 and /16 limits. |
 | `hubs.verified`, `alive_full` | Servable hubs seen within the 2 h listing window, at the last cron run. |
 | `hubs.unverified`, `dead` | All hubs with that status, whatever their age. |
 | `hubs.total` | Every row in `hubs`, expired ones included. |

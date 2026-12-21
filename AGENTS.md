@@ -42,28 +42,46 @@ mise.lock           checksums and URLs for the tools mise downloads; `mise lock`
 ## Commands
 
 Tools come only from `mise.toml` (`mise install`). Never install Rust tooling
-another way, and pick stable releases. After changing `mise.toml`, run
-`mise lock` and commit both `mise.lock` and `.mise/locks/`, deleting version
-directories under `.mise/locks/` that `mise.lock` no longer references.
+another way, and pick stable releases. The one exception is the dated nightly
+that `cargo fuzz` needs, which `mise.toml` pins beside the stable toolchain.
+After changing `mise.toml`, run `mise lock` and commit both `mise.lock` and
+`.mise/locks/`, deleting version directories under `.mise/locks/` that
+`mise.lock` no longer references. The stable Rust version is repeated in
+`.github/workflows/ci.yml` (both `install_args` and the toolchain check),
+`.github/workflows/deploy.yml` and the README's install line: change them in
+the same commit. Two workflow steps use the runner's own tools on purpose:
+the deploy gate (`scripts/ci-gate.mjs`, ADR-0018) and the `prod-smoke`
+workflow's `scripts/smoke.sh --prod`.
 
 ```bash
+rustc --version                      # the stable version mise.toml pins
+(cd migrations && sha256sum -c SHA256SUMS)   # CI also checks that every .sql is listed
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p gwc-worker --target wasm32-unknown-unknown -- -D warnings
 cargo deny check
 cargo test --workspace
 cargo llvm-cov -p gwc-core --summary-only --fail-under-lines 90
-GWC_CANONICAL_URL=http://gwc.example.org/ scripts/deploy.sh --dry-run   # render + bundle, no upload
+GWC_CANONICAL_URL=http://gwc.example.org/ scripts/deploy.sh --dry-run   # render + bundle, no upload (see below)
 scripts/wasm-size.sh                 # after a build: the module within its byte budget
 node --test 'scripts/*.test.mjs'
+rustfmt --check --edition 2024 fuzz/fuzz_targets/*.rs   # fuzz/ is outside the workspace
 scripts/fuzz.sh --replay             # every committed fuzz input once (CI); scripts/fuzz.sh 60 to fuzz
-wrangler d1 migrations apply DB --local
+wrangler d1 migrations apply DB --local   # local development only; the scripts below use their own state
 scripts/smoke.sh                     # SMOKE_PORT overrides the default 18787
 scripts/integration.sh               # GWC_PORT overrides the default 18789
 ```
 
-CI (`.github/workflows/ci.yml`) runs all of the above on every pull request and
-every push to `main`, and when started by hand (ADR-0025).
+CI (`.github/workflows/ci.yml`) runs these checks, except the local
+migration step, on every pull request and every push to `main`, and when
+started by hand (ADR-0025). Where this list and the workflow differ, the
+workflow is authoritative.
+
+`scripts/deploy.sh --dry-run` uploads nothing, but it replaces
+`wrangler.deploy.json` with a render whose database id is a placeholder. A
+wrangler command run by hand with `-c wrangler.deploy.json` after a dry run
+reaches no real database. `scripts/deploy.sh` renders the file again before
+every deploy.
 
 ## Rules that are not obvious from the code
 

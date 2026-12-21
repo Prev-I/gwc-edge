@@ -27,7 +27,7 @@ number either way, and from then on the rule above applies.
 | [0015](0015-deployment-and-frozen-migrations.md) | Deployment renders its config; migrations are frozen from v0.1.0 (amended by 0018 and 0021) |
 | [0016](0016-operator-seeding.md) | Operator seeding from another cache; a re-registering hub becomes source `update` (amends 0012; amended by 0027) |
 | [0017](0017-cache-url-names-and-dns-rebinding.md) | Cache URL names that cannot be public are refused; DNS rebinding toward clients remains |
-| [0018](0018-deploys-require-green-ci.md) | Every deploy, manual ones included, requires green CI on the exact commit (amends 0015; amended by 0025) |
+| [0018](0018-deploys-require-green-ci.md) | Every run of the deploy workflow, manual ones included, requires green CI on the exact commit; `scripts/deploy.sh` run by hand has no gate (amends 0015; amended by 0025) |
 | [0019](0019-sockets-that-cannot-close.md) | A socket whose connect never settles cannot be closed early; leaks are measured, and expected after timeouts (amends 0012; amended by 0020) |
 | [0020](0020-leaked-slots-come-back.md) | A leaked socket's slot comes back when its close completes; the run waits up to 15 s for one (amends 0019) |
 | [0021](0021-advertise-to-verified-caches.md) | Behind a deployment flag that is off by default, the cron advertises this cache to verified caches whose urlfile reply shows it missing, at most once in 30 days per host, never to Skulls (amends 0012, 0015 and 0023) |

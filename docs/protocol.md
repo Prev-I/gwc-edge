@@ -127,8 +127,11 @@ Things to note:
   The vendor code is the first four characters.
 - The examples above write `RAZA2.7.10.6`, a combination no shipped build
   sends: 2.7.10.2 sends `RAZA2.7.10.2`, and the oracle's 2.7.10.6 sends
-  `RAZI2.7.10.6`. Only the shape matters to the cache: the client code feeds
-  nothing but the denylist, the request counters and the log line.
+  `RAZI2.7.10.6`. Only the shape matters to the cache. The client code
+  feeds the denylist, the request counters and the log line. A hub's own
+  update also stores it as the hub's vendor and version, and the vendor
+  can appear in that hub's `h|` lines. A submitted cache stores the submitter's
+  vendor code (`caches.submitted_by`).
 - `x.leaves` and `x.max` are written with a dot. Other clients use `x_leaves`
   and `x_max`.
 - `ip=` is Shareaza's own idea of its address (`Network.m_pHost`). Behind NAT
