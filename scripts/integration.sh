@@ -329,6 +329,17 @@ g1_register() {
 # How many request lines in the Worker's log carry the update label $1. The
 # Worker's output is asynchronous, so callers wait for the count to move.
 g1_label_count() { grep -cF "\"update\":\"$1\"" "$log" || true; }
+# The rate limiter counts in fixed windows of the wall clock (miniflare uses
+# floor(now / period)), so a minute boundary inside a sequence of five
+# updates resets the group allowance and the fifth passes. Start each such
+# sequence with at least 40 s left in the current minute. A sequence takes a
+# few seconds, but a slow log (the steps wait for it) can stretch it.
+g1_wait_for_window() {
+  local left=$((60 - $(date +%s) % 60))
+  if ((left < 40)); then
+    sleep "$((left + 1))"
+  fi
+}
 # One metered G1 update from its own address, as g1_cost, whose own request
 # line must show the update label $1. A rate-limited or degraded request
 # reads nothing and carries another label, so it cannot pass for it. Sets
@@ -352,6 +363,11 @@ g1_refusal() {
     || fail "G1 $2 refusal cost: $headers"
   echo "integration: $2 G1 refusal $(grep -i '^X-Test-Reads:' <<<"$headers")"
 }
+# What the cron's recount calls an active slot, and a pending one: written out
+# here, independently of the Worker, for the tests that compare the counters
+# with the table.
+g1_active="(status <> 'dead' OR last_seen > COALESCE(last_checked, 0))"
+g1_pending="(status = 'dead' OR (status = 'unverified' AND last_checked IS NULL))"
 # The admission counters, as "caches=N hubs_live=N hubs_unverified=N".
 g1_counts() {
   g1_sql "SELECT group_concat(k || '=' || n, ' ') AS c FROM (SELECT * FROM counts ORDER BY k)" |
@@ -449,6 +465,7 @@ done
 # A retry cannot reset history. Four addresses in one /24 offer four
 # domains. Only two hosts and three URLs fit, even with global room.
 g1_register 4.4.1.1 ''
+g1_wait_for_window
 for i in {1..3}; do
   g1_register "4.3.2.$i" "&url=http://cache$i.example.net/"
 done
@@ -583,8 +600,8 @@ done
 # is not history and survives the trimming; the run holds back its verdicts,
 # so the dial it receives cannot make it history first. Before the cron a
 # refusal reads the whole /24. One run keeps the 8 best rows of that /24
-# only, and a refusal then reads a bounded number of rows. Three requests
-# come from this /24, under its group limit of four a minute.
+# only, and a refusal then reads a bounded number of rows. Four requests
+# come from this /24, within its group limit of four a minute.
 g1_sql "
   WITH RECURSIVE n(i) AS (SELECT 41 UNION ALL SELECT i+1 FROM n WHERE i<90)
   DELETE FROM hubs WHERE ip IN (SELECT '4.4.'||i||'.1' FROM n);
@@ -627,6 +644,16 @@ g1_measure 'ip:race' 4.50.1.202 '' -H 'X-Test-Stale-Room: 1'
 [ "$(g1_reads "$headers")" -ge 22 ] || fail "G1 lost race in a /24 did not scan it twice: $headers"
 [ "$(g1_reads "$headers")" -le 40 ] || fail "G1 lost race in a /24 reads too much: $headers"
 echo "integration: concentrated /24 refusal at the guard $(grep -i '^X-Test-Reads:' <<<"$headers")"
+# An update that also carries a URL the full pool refuses reads the URL's
+# own lookups on top of the host's: its same-host rows, the dead-URL record,
+# the caches counter and the submitting group's entries. This is the combined
+# refusal the ADR's crowded-/24 estimate uses. It is the fourth update from
+# this /24, the last the group's four a minute allow.
+g1_measure 'ip:full url:full' 4.50.1.203 '&url=http://combined.example.net/'
+[ "$(g1_writes "$headers")" = 0 ] || fail "G1 combined refusal in a /24 wrote: $headers"
+[ "$(g1_reads "$headers")" -ge 15 ] || fail "G1 combined refusal in a /24 read too little: $headers"
+[ "$(g1_reads "$headers")" -le 22 ] || fail "G1 combined refusal in a /24 reads too much: $headers"
+echo "integration: concentrated /24 combined host and URL refusal $(grep -i '^X-Test-Reads:' <<<"$headers")"
 
 # Both rules in one run. One /24 holds 12 dead rows whose failure counts
 # straddle ten and eleven digits (9,999,999,995 to 10,000,000,006: sorted as
@@ -681,6 +708,7 @@ grep -Fq '"stale": "dead:2"' <<<"$caps" && grep -Fq '"control": "verified:0"' <<
 # limiter works: four updates from different addresses of one /24 pass
 # unchecked, and the fifth meets the group limit before any D1 read.
 no_update_limiter=(-H 'X-Test-No-Binding: UPDATE_LIMITER')
+g1_wait_for_window
 for i in 1 2 3 4; do
   headers="$(g1_cost "4.90.1.$i" '' "${no_update_limiter[@]}")"
   [ "$(g1_reads "$headers")" -ge 1 ] || fail "G1 update $i without its address limiter was not admitted: $headers"
@@ -717,7 +745,34 @@ await_log 'ip:no_counter url:no_counter'
 caps="$(g1_sql "SELECT (SELECT count(*) FROM hubs WHERE ip='4.70.1.1') AS host,
   (SELECT count(*) FROM caches WHERE host='nocounter.example.net') AS url")"
 grep -Fq '"host": 0' <<<"$caps" && grep -Fq '"url": 0' <<<"$caps" || fail "G1 missing counter wrote: $caps"
-g1_sql "INSERT INTO counts (k, n) VALUES ('hubs_unverified', 0), ('caches', (SELECT count(*) FROM caches))" >/dev/null
+# The runbook's repair (docs/operations.md): put the rows back at their caps,
+# 12 pending hosts and 24 caches, never at zero. The real pool is smaller, so
+# the counters overstate and the guard must refuse until a run recounts them.
+g1_sql "INSERT INTO counts (k, n) VALUES ('hubs_unverified', 12), ('caches', 24)" >/dev/null
+live="$(g1_counts | sed -n 's/.*hubs_live=\([0-9]*\).*/\1/p')"
+[ -n "$live" ] && [ "$live" -lt 64 ] || fail "G1 repair fixture: hubs_live should be below its cap: $(g1_counts)"
+repaired="caches=24 hubs_live=$live hubs_unverified=12"
+g1_expect_counts "after the repair" "$repaired"
+# The preflight refuses while they overstate...
+g1_refusal 4.71.1.1 'overstated counters' 'ip:full url:full'
+g1_expect_counts "after a refusal at the overstated counters" "$repaired"
+# ...and so does the guard when a stale preflight reports room. Only the
+# pending counter can refuse here: the pool is below its live cap, and the
+# /24 is empty, so dropping the `hubs_unverified` predicate from the guard
+# makes this admission succeed.
+g1_measure 'ip:race' 4.72.1.1 '' -H 'X-Test-Stale-Room: 1'
+[ "$(g1_writes "$headers")" = 0 ] || fail "G1 lost race at the pending cap wrote: $headers"
+[ "$(g1_reads "$headers")" -ge 3 ] || fail "G1 lost race at the pending cap never read: $headers"
+g1_expect_counts "after a lost race at the pending cap" "$repaired"
+# The next G1 run recounts the rows down to the truth.
+curl -fsS "$g1_trigger" >/dev/null
+truth="$(g1_sql "SELECT 'caches=' || (SELECT count(*) FROM caches)
+  || ' hubs_live=' || (SELECT count(*) FROM hubs WHERE $g1_active)
+  || ' hubs_unverified=' || (SELECT count(*) FROM hubs WHERE $g1_active AND $g1_pending) AS c" |
+  grep -o '"c": "[^"]*"' | cut -d'"' -f4)"
+[ "$truth" != "$repaired" ] || fail "G1 repair fixture: the true counts equal the restored ones: $truth"
+g1_expect_counts "after the run that recounts them" "$truth"
+g1_register 4.73.1.1 ''
 if grep -F '"net":"gnutella"' "$log" | grep -F '"outcome":"degraded"' >/dev/null; then
   fail "degraded G1 request"
 fi
