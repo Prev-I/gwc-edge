@@ -41,6 +41,13 @@ if [ "$cmd" = apply-local ]; then
   dir="$(absolute "$3")"
 fi
 
+# `apply` resolves production's database from the template; a test instance's
+# seeding is not supported yet, so it must not silently seed production.
+if [ "$cmd" = apply ] && [ -n "${GWC_INSTANCE+x}" ]; then
+  echo "seed: apply does not support GWC_INSTANCE yet; unset it to seed production" >&2
+  exit 2
+fi
+
 cd "$(dirname "$0")/.."
 # shellcheck source=scripts/lib.sh
 . scripts/lib.sh

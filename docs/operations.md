@@ -374,6 +374,86 @@ two bindings, so the other one can still refuse it.
 `cron_hub` line says `blocked` or names a loopback failure; nothing new is
 ever listed. Remove the variable.
 
+## Test deployment
+
+A test instance runs beside production with a Worker, D1 databases and
+rate-limit namespaces of its own. It never advertises. ADR-0028's abuse drill
+runs on it. `scripts/deploy.sh` resolves every name from `GWC_INSTANCE`; a
+run without it deploys production, so the script refuses a variable that is
+set but empty, and the checks below run before the first `wrangler` call.
+
+1. Choose a name: a lowercase letter, then 1 to 15 lowercase letters or
+   digits, and not `g1`. The examples use `drill`.
+2. Pick a hostname on a zone of the account: `drill.<zone>`. `wrangler
+   deploy` creates its Custom Domain, and replaces whatever Worker held that
+   host (it overrides an existing origin and DNS record when it runs
+   non-interactively). So the script requires `GWC_PRODUCTION_URL`, the
+   canonical URL of production, from the environment and never committed, and
+   refuses a host equal to production's or sharing its first label. The host
+   must also start with the instance name. Never commit either host. The guard
+   trusts that variable: take it from the repository's `GWC_CANONICAL_URL`
+   variable (the one the deploy workflow uses), not from memory, because a
+   wrong value defeats the comparison. The script also refuses
+   `GWC_PRODUCTION_URL` without `GWC_INSTANCE`, so a shell prepared for the
+   drill cannot deploy production by omitting the instance.
+3. Create the G1 database once, declining the offer to edit the config:
+   `wrangler d1 create gwc-edge-drill-g1 --update-config=false`. Its id goes
+   in `GWC_G1_DATABASE_ID`. The script creates `gwc-edge-drill` itself.
+4. Deploy:
+
+   ```bash
+   GWC_INSTANCE=drill GWC_CANONICAL_URL=http://drill.<zone>/ \
+     GWC_PRODUCTION_URL=<production's canonical URL> \
+     GWC_G1_DATABASE_ID=<id of gwc-edge-drill-g1> scripts/deploy.sh
+   ```
+
+   The render goes to `wrangler.deploy-drill.json` (git-ignored) and every
+   `wrangler` call of the run passes it with `-c`; production's
+   `wrangler.deploy.json` is not touched. The script refuses to run when
+   `WRANGLER_CI_OVERRIDE_NAME` or `CLOUDFLARE_ENV` is set in the environment,
+   even empty: wrangler would replace the Worker's name, or add an
+   environment suffix to it, and deploy the instance over another Worker.
+   Every instance call also passes `--env-file /dev/null`, which makes
+   wrangler load no `.env` file of the repository (it replaces the default
+   files, it does not add to them); a `.env` or `.dev.vars` that mentions
+   either variable is still refused, as a diagnostic. Authentication comes
+   from the environment or `wrangler login`. One deploy per target at a time:
+   `wrangler.deploy-drill.json.lock` (a directory) is held until the run ends;
+   if a killed run left it behind and no deploy is running, remove it.
+5. `scripts/seed.sh apply` does not know instances yet and refuses to run
+   while `GWC_INSTANCE` is set.
+6. Tear it down when the drill is done: `scripts/teardown.sh drill`. On a
+   terminal it asks for the instance name once. It deletes the Worker
+   (`wrangler delete`, with its prompts answered by their non-interactive
+   default, yes) and then proves, with `wrangler deployments list --json`, that the
+   Worker no longer exists (wrangler's "does not exist" error, code 10007)
+   before it deletes either database; `wrangler delete` exits 0 even when its
+   confirmation is declined, so its status alone proves nothing. If the check
+   cannot tell (no credentials, network), nothing is deleted. A Worker that
+   is already gone is not an error: the script goes on to the databases. Each
+   database is deleted only if it exists, a failing listing stops the script,
+   and every call names the committed `wrangler.jsonc` template (its one D1
+   binding has no id, so a `wrangler.json` found elsewhere cannot remap a
+   name) and an empty env file. It removes `wrangler.deploy-drill.json`, which
+   holds the databases' ids, at the end. It takes the same lock as a deploy
+   of the instance, so the two never run at once.
+
+Limits: the instance shares the account's daily quotas with production: D1
+rows read and written, Worker requests (100,000 a day on the Free plan) and
+Workers Logs events (200,000 a day), which the instance's invocation logging
+adds to. Start the drill with the account's headroom checked against the
+[reserves above](#optional-g1-monitoring) and watch all four while it runs;
+stop it when a projection reaches its quota minus its reserve. No Logs
+reserve was measured. Each request writes about two events (its invocation log
+and the Worker's request line), so the request stop, 100,000 - 2,303 = 97,697
+requests, is about 195,000 events: stop when the dashboard's Workers Logs count
+for the UTC day reaches 190,000 (the cron invocations of both Workers account
+for the rest), or at the request stop, whichever comes first. An estimate to
+replace with a measured figure. Its rate-limit
+namespaces are production's ids plus 100 (4901 to 4903), so run one instance
+at a time. The instance's peers and caches are real hosts unless the drill
+points it at controlled ones.
+
 ## Deploying safely
 
 `scripts/deploy.sh` applies the migrations, then deploys the Worker

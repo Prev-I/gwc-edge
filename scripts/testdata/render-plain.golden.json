@@ -1,0 +1,65 @@
+{
+  "name": "gwc-edge",
+  "main": "crates/gwc-worker/build/index.js",
+  "compatibility_date": "2026-10-20",
+  "workers_dev": false,
+  "preview_urls": false,
+  "build": {
+    "command": "cd crates/gwc-worker && GWC_GIT_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo unknown) worker-build --release",
+    "watch_dir": [
+      "crates/gwc-core/src",
+      "crates/gwc-worker/src"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "gwc-edge",
+      "migrations_dir": "migrations",
+      "database_id": "0f1e2d3c-4b5a-6978-8091-a2b3c4d5e6f7"
+    }
+  ],
+  "vars": {
+    "CANONICAL_URL": "http://gwc.example.org/",
+    "HOSTFILE_COUNT": "20",
+    "URLFILE_COUNT": "20",
+    "CLIENT_DENYLIST": "CRUX",
+    "ADVERTISE": "off"
+  },
+  "ratelimits": [
+    {
+      "name": "GET_LIMITER",
+      "namespace_id": "4801",
+      "simple": {
+        "limit": 2,
+        "period": 60
+      }
+    },
+    {
+      "name": "UPDATE_LIMITER",
+      "namespace_id": "4802",
+      "simple": {
+        "limit": 1,
+        "period": 60
+      }
+    }
+  ],
+  "triggers": {
+    "crons": [
+      "*/10 * * * *"
+    ]
+  },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "invocation_logs": true
+    }
+  },
+  "routes": [
+    {
+      "pattern": "gwc.example.org",
+      "custom_domain": true
+    }
+  ]
+}

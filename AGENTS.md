@@ -33,8 +33,13 @@ docs/operations.md  logs, /stats, /healthz, and the expected failure modes
 docs/field-test-plan.md  how to prove the deployed cache with real Shareaza clients and hubs
 scripts/smoke.sh    wrangler dev + local D1 + /healthz and --prod checks (also run in CI);
                     `--prod <url>` checks a deployed cache as Shareaza sees it
-scripts/deploy.sh   render wrangler.deploy.json, migrate, deploy, smoke --prod (ADR-0015)
-scripts/render-config.mjs  validates the deploy inputs and renders wrangler.deploy.json
+scripts/deploy.sh   render wrangler.deploy.json, migrate, deploy, smoke --prod (ADR-0015);
+                    `GWC_INSTANCE=<name>` (with `GWC_PRODUCTION_URL`) deploys an isolated test
+                    instance, rendered to wrangler.deploy-<name>.json (operations.md)
+scripts/teardown.sh <instance>  deletes a test instance's Worker and D1 databases
+scripts/render-config.mjs  validates the deploy inputs, renders wrangler.deploy.json, and
+                    derives every instance name (`instanceNames`); testdata/ holds the golden
+                    renders that prove production's output unchanged
 scripts/lib.sh      D1 database lookup shared by deploy.sh and seed.sh
 scripts/wasm-size.sh the built module's byte budget (ADR-0026), run in CI after the build
 scripts/ci-gate.mjs the deploy workflow's gate: main's tip with green CI on that commit (ADR-0018, 0025)

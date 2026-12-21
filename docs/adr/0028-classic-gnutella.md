@@ -4,6 +4,9 @@
 released in 0.7.0 switched off. Switching G1 on follows
 ["Before switching G1 on"](#before-switching-g1-on). Amends ADR-0002, ADR-0006, ADR-0012 and ADR-0024. No UDP, GWC1 output or redirects.
 
+Note, 2026-12-21: gate 2's test deployment is made and removed as the
+[runbook](../operations.md#test-deployment) describes. The decision is unchanged.
+
 ## Isolation
 
 Give G1 its own D1 binding (`G1_DB`) with the same migrations. Use separate

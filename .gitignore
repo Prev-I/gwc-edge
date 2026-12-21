@@ -7,6 +7,8 @@ Thumbs.db
 /node_modules
 .dev.vars
 /wrangler.deploy.json
+/wrangler.deploy-*.json
+/wrangler.deploy*.lock
 /.seed-wrangler-*.json
 /seed.sql
 # Local work: git worktrees, one per parallel session or task (AGENTS.md)

@@ -140,6 +140,9 @@ The script does four things:
 4. **The check:** runs `scripts/smoke.sh --prod`, which sends Shareaza's
    request shapes with Shareaza's headers.
 
+To try a change beside production, deploy a test instance of its own
+(`GWC_INSTANCE` and `GWC_PRODUCTION_URL`, [operations](docs/operations.md#test-deployment)).
+
 The committed `wrangler.jsonc` is never edited. The script renders
 `wrangler.deploy.json` from it, adding the database id, the URL and the route
 (ADR-0015).
