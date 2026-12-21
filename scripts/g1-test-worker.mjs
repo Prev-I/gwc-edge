@@ -6,7 +6,10 @@ Math.random = () => 0;
 
 // Measure the actual statements used by an update. D1's first() drops
 // metadata, so read the same result with all() and take its first row.
-function metered(db, cost, staleCache) {
+// `staleRoom` models a competing admission between the preflight and its
+// guarded write: the preflights read the state from before it and report
+// room. The guards run against the real state.
+function metered(db, cost, staleCache, staleRoom) {
   function count(result) {
     cost.read += result.meta.rows_read;
     cost.written += result.meta.rows_written;
@@ -18,6 +21,7 @@ function metered(db, cost, staleCache) {
       bind: (...args) => wrap(stmt.bind(...args)),
       first: async (column) => {
         const row = count(await stmt.all()).results[0];
+        if (staleRoom && column === "room") return 1;
         return (column ? row?.[column] : row) ?? null;
       },
       all: async () => {
@@ -42,7 +46,9 @@ export default {
   async fetch(request, env, ctx) {
     if (!request.headers.has("X-Test-Meter")) return new Worker(ctx, env).fetch(request);
     const cost = { read: 0, written: 0 };
-    const bindings = { ...env, G1_DB: metered(env.G1_DB, cost, request.headers.get("X-Test-Stale-Cache")) };
+    const stale = request.headers.get("X-Test-Stale-Cache");
+    const staleRoom = request.headers.has("X-Test-Stale-Room");
+    const bindings = { ...env, G1_DB: metered(env.G1_DB, cost, stale, staleRoom) };
     const response = await new Worker(ctx, bindings).fetch(request);
     response.headers.set("X-Test-Reads", cost.read);
     response.headers.set("X-Test-Writes", cost.written);

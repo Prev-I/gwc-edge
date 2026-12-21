@@ -513,37 +513,62 @@ fn opt_str(s: Option<&str>) -> JsValue {
 const ACTIVE: &str = "(status <> 'dead' OR last_seen > COALESCE(last_checked, 0))";
 const PENDING: &str = "(status = 'dead' OR (status = 'unverified' AND last_checked IS NULL))";
 
+/// What a G1 preflight found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Room {
+    Yes,
+    /// A cap is reached: a refusal.
+    Full,
+    /// A counter row is missing. Not a refusal of this request but a damaged
+    /// database, kept apart from `Full` so the log shows it.
+    NoCounter,
+}
+
 /// Two primary-key counter reads, then only the IP range for this /24
 /// if both pools have room. The prefix ends in '.', immediately before '/'.
-pub async fn g1_host_room(db: &D1Database, group: &str) -> Result<bool> {
+/// A missing counter row is `NoCounter`.
+pub async fn g1_host_room(db: &D1Database, group: &str) -> Result<Room> {
     use gwc_core::update::{G1_HOSTS, G1_HOSTS_PER_24, G1_PENDING};
     let sql = format!(
-        "SELECT CASE WHEN (SELECT n FROM counts WHERE k='hubs_live') < {G1_HOSTS} \
-         AND (SELECT n FROM counts WHERE k='hubs_unverified') < {G1_PENDING} \
+        "SELECT CASE WHEN h.n IS NULL OR u.n IS NULL THEN {NO_COUNTER} \
+         WHEN h.n < {G1_HOSTS} AND u.n < {G1_PENDING} \
          THEN (SELECT count(*) FROM hubs WHERE ip >= ?1 AND ip < rtrim(?1,'.') || '/' \
-         AND {ACTIVE}) < {G1_HOSTS_PER_24} ELSE 0 END AS room"
+         AND {ACTIVE}) < {G1_HOSTS_PER_24} ELSE 0 END AS room \
+         FROM (SELECT 1) LEFT JOIN counts h ON h.k = 'hubs_live' \
+         LEFT JOIN counts u ON u.k = 'hubs_unverified'"
     );
     has_room(db, sql, group).await
 }
 
 /// One count row, then at most three entries in the G1-only source index.
-pub async fn g1_cache_room(db: &D1Database, group: &str) -> Result<bool> {
+pub async fn g1_cache_room(db: &D1Database, group: &str) -> Result<Room> {
     use gwc_core::update::{G1_CACHES, G1_CACHES_PER_GROUP};
     let sql = format!(
-        "SELECT CASE WHEN (SELECT n FROM counts WHERE k='caches') < {G1_CACHES} \
+        "SELECT CASE WHEN c.n IS NULL THEN {NO_COUNTER} WHEN c.n < {G1_CACHES} \
          THEN (SELECT count(*) FROM caches WHERE source_group=?1) < {G1_CACHES_PER_GROUP} \
-         ELSE 0 END AS room"
+         ELSE 0 END AS room \
+         FROM (SELECT 1) LEFT JOIN counts c ON c.k = 'caches'"
     );
     has_room(db, sql, group).await
 }
 
-async fn has_room(db: &D1Database, sql: String, group: &str) -> Result<bool> {
+/// The value a preflight statement yields for a missing counter row. The
+/// other values are 1 for room and 0 for none.
+const NO_COUNTER: u8 = 2;
+
+async fn has_room(db: &D1Database, sql: String, group: &str) -> Result<Room> {
     let room = db
         .prepare(sql)
         .bind(&[group.into()])?
         .first::<f64>(Some("room"))
         .await?;
-    Ok(room == Some(1.0))
+    Ok(if room == Some(1.0) {
+        Room::Yes
+    } else if room == Some(f64::from(NO_COUNTER)) {
+        Room::NoCounter
+    } else {
+        Room::Full
+    })
 }
 
 /// Count only successful admissions. A single UPDATE bumps both host
@@ -558,9 +583,13 @@ async fn admit_g1(db: &D1Database, stmt: D1PreparedStatement, bump: &str) -> Res
     Ok(first.meta()?.and_then(|m| m.changes) == Some(1))
 }
 
-/// The preflight showed room. Recheck all caps atomically (up to 192 rows)
-/// before admitting a new or returning host. An accepted admission writes
-/// one host and two counters. A change within a slot writes only the host.
+/// The preflight showed room. Recheck all caps atomically before admitting a
+/// new or returning host: the two counters (1 row each) and the /24's range
+/// of the primary key, which also visits that /24's dead history (at most
+/// `G1_DEAD_PER_24` rows plus a few between cron runs). The counters can only
+/// overstate: each admission bumps them in its own batch, and the cron
+/// recounts them in its batch. An accepted admission writes one host and
+/// two counters. A change within a slot writes only the host.
 pub async fn queue_g1(
     db: &D1Database,
     claim: &HubClaim,
@@ -599,11 +628,12 @@ pub async fn queue_g1(
         return Ok(result.meta()?.and_then(|m| m.changes) == Some(1));
     }
     values.push(gwc_core::policy::registration_group(&ip).into());
+    let group = values.len();
     let mut sql = format!(
-        "{sql} AND (SELECT count(*) < {G1_HOSTS} \
-          AND count(*) FILTER (WHERE {PENDING}) < {G1_PENDING} \
-          AND count(*) FILTER (WHERE instr(ip, ?) = 1) < {G1_HOSTS_PER_24} \
-          FROM hubs WHERE {ACTIVE})"
+        "{sql} AND (SELECT n FROM counts WHERE k = 'hubs_live') < {G1_HOSTS} \
+          AND (SELECT n FROM counts WHERE k = 'hubs_unverified') < {G1_PENDING} \
+          AND (SELECT count(*) FROM hubs WHERE ip >= ?{group} AND ip < rtrim(?{group},'.') || '/' \
+          AND {ACTIVE}) < {G1_HOSTS_PER_24}"
     );
     if existing.is_none() {
         sql.push_str(" ON CONFLICT (ip) DO NOTHING");

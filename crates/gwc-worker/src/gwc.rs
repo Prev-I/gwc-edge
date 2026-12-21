@@ -15,6 +15,7 @@ use worker::{Env, Result};
 
 use crate::limiter;
 use crate::probe::Probe;
+use crate::store::Room;
 use crate::{memo, store};
 
 /// What answering a GWC request produced, for the response and the log line.
@@ -353,8 +354,9 @@ async fn store_hub(
                 .run("g1_host_room", || store::g1_host_room(db, &group))
                 .await
             {
-                Ok(true) => {}
-                Ok(false) => return "full",
+                Ok(Room::Yes) => {}
+                Ok(Room::Full) => return "full",
+                Ok(Room::NoCounter) => return "no_counter",
                 Err(_) => return "error",
             }
         }
@@ -442,8 +444,9 @@ async fn store_cache(
             .run("g1_cache_room", || store::g1_cache_room(db, &group))
             .await
         {
-            Ok(true) => {}
-            Ok(false) => return "full",
+            Ok(Room::Yes) => {}
+            Ok(Room::Full) => return "full",
+            Ok(Room::NoCounter) => return "no_counter",
             Err(_) => return "error",
         }
         probe
