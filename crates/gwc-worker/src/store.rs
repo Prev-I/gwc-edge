@@ -510,7 +510,20 @@ fn opt_str(s: Option<&str>) -> JsValue {
 
 // G1 is self-registration only. An unverified row with a past check is
 // a listed host changing ports, already occupying a recheck slot.
+//
+// The slot path trusts the counters. The admission guard reads the `counts`
+// rows `hubs_live` and `hubs_unverified` and does not count `hubs`, so every
+// statement that makes a G1 row ACTIVE or PENDING must bump them in the same
+// batch (`admit_g1`). They may overstate until the cron's recount and may
+// never understate. The two ways a counter can understate are an operator
+// restoring a missing row below the real count (docs/operations.md restores
+// it at its cap) and two cron runs that overlap (`verdict_sql` ignores a
+// verdict for a row another run has already made history).
 const ACTIVE: &str = "(status <> 'dead' OR last_seen > COALESCE(last_checked, 0))";
+/// [`ACTIVE`] for a statement where another table in scope also has a
+/// `status` column, so that the bare names would be ambiguous.
+const HUB_ACTIVE: &str =
+    "(hubs.status <> 'dead' OR hubs.last_seen > COALESCE(hubs.last_checked, 0))";
 const PENDING: &str = "(status = 'dead' OR (status = 'unverified' AND last_checked IS NULL))";
 
 /// What a G1 preflight found.
@@ -1172,10 +1185,40 @@ fn history_statements(db: &D1Database, now: u64, g1: bool) -> Result<[D1Prepared
     ])
 }
 
+/// The statement that applies a run's verdicts, one row per hub dialled.
+///
+/// G1 stamps a failed check no earlier than the row's `last_seen`, so a
+/// refresh received during the dial is not an admission. G1 also applies a
+/// verdict only to a row that still holds an active slot. Every hub the cron
+/// dials holds one, so a row that no longer does was failed by another run
+/// after this one read it. Its success must not list the row again: the
+/// other run released the slot in the counters, and a second activation with
+/// no bump would leave them understated until the next recount. G2 has no
+/// such counters and keeps its statement as it always was.
+fn verdict_sql(g1: bool) -> String {
+    let (checked, active) = if g1 {
+        (
+            "CASE WHEN j.seen THEN ?2 ELSE max(?2, hubs.last_seen) END",
+            format!(" AND {HUB_ACTIVE}"),
+        )
+    } else {
+        ("?2", String::new())
+    };
+    format!(
+        "UPDATE hubs SET status = j.status, failures = j.failures, last_checked = {checked}, \
+         last_seen = CASE WHEN j.seen THEN ?2 ELSE hubs.last_seen END \
+         FROM (SELECT value ->> 'ip' AS ip, CAST(value ->> 'port' AS INTEGER) AS port, \
+         value ->> 'status' AS status, CAST(value ->> 'failures' AS INTEGER) AS failures, \
+         CAST(value ->> 'seen' AS INTEGER) AS seen FROM json_each(?1)) AS j \
+         WHERE hubs.ip = j.ip AND hubs.port = j.port{active}"
+    )
+}
+
 /// Apply a run's results in one batch (ADR-0012). Each guard is evaluated
 /// when the batch runs, not when the hub was read, so a request racing the
 /// cron wins:
-/// - a verdict applies only to the port that was dialled;
+/// - a verdict applies only to the port that was dialled and, on G1, only to
+///   a row that still holds an active slot;
 /// - a failed candidate is deleted only if it is still an `unverified`
 ///   candidate (one that registered itself meanwhile stays).
 ///
@@ -1187,25 +1230,12 @@ fn history_statements(db: &D1Database, now: u64, g1: bool) -> Result<[D1Prepared
 /// `dead_caches` ([`dead_cache_statements`]).
 pub async fn apply_cron(db: &D1Database, now: u64, w: &CronWrites, g1: bool) -> Result<Removed> {
     use gwc_core::verify::CacheAction;
-    // A refresh received during a failed G1 dial is not an admission.
-    let checked = if g1 {
-        "CASE WHEN j.seen THEN ?2 ELSE max(?2, hubs.last_seen) END"
-    } else {
-        "?2"
-    };
     let json = |v: &serde_json::Value| JsValue::from(v.to_string());
     let mut stmts = Vec::new();
     if !w.verdicts.is_empty() {
         stmts.push(
-            db.prepare(format!(
-                "UPDATE hubs SET status = j.status, failures = j.failures, last_checked = {checked}, \
-                 last_seen = CASE WHEN j.seen THEN ?2 ELSE hubs.last_seen END \
-                 FROM (SELECT value ->> 'ip' AS ip, CAST(value ->> 'port' AS INTEGER) AS port, \
-                 value ->> 'status' AS status, CAST(value ->> 'failures' AS INTEGER) AS failures, \
-                 CAST(value ->> 'seen' AS INTEGER) AS seen FROM json_each(?1)) AS j \
-                 WHERE hubs.ip = j.ip AND hubs.port = j.port",
-            ))
-            .bind(&[json(&serde_json::json!(w.verdicts)), num(now)])?,
+            db.prepare(verdict_sql(g1))
+                .bind(&[json(&serde_json::json!(w.verdicts)), num(now)])?,
         );
     }
     if !w.deletes.is_empty() {
@@ -1275,7 +1305,41 @@ pub async fn apply_cron(db: &D1Database, now: u64, w: &CronWrites, g1: bool) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::history_sql;
+    use super::{ACTIVE, HUB_ACTIVE, history_sql, verdict_sql};
+
+    #[test]
+    fn g2_verdict_statement_is_exactly_what_g2_has_always_run() {
+        assert_eq!(
+            verdict_sql(false),
+            "UPDATE hubs SET status = j.status, failures = j.failures, last_checked = ?2, \
+             last_seen = CASE WHEN j.seen THEN ?2 ELSE hubs.last_seen END \
+             FROM (SELECT value ->> 'ip' AS ip, CAST(value ->> 'port' AS INTEGER) AS port, \
+             value ->> 'status' AS status, CAST(value ->> 'failures' AS INTEGER) AS failures, \
+             CAST(value ->> 'seen' AS INTEGER) AS seen FROM json_each(?1)) AS j \
+             WHERE hubs.ip = j.ip AND hubs.port = j.port"
+        );
+    }
+
+    #[test]
+    fn g1_verdict_statement_applies_only_to_a_row_that_still_holds_a_slot() {
+        let sql = verdict_sql(true);
+        assert!(
+            sql.ends_with(
+                "WHERE hubs.ip = j.ip AND hubs.port = j.port \
+                 AND (hubs.status <> 'dead' OR hubs.last_seen > COALESCE(hubs.last_checked, 0))"
+            ),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn the_qualified_active_predicate_is_the_active_predicate() {
+        let qualified = ACTIVE
+            .replace("status", "hubs.status")
+            .replace("last_seen", "hubs.last_seen")
+            .replace("last_checked", "hubs.last_checked");
+        assert_eq!(HUB_ACTIVE, qualified);
+    }
 
     #[test]
     fn g2_history_statements_are_exactly_what_g2_has_always_run() {
