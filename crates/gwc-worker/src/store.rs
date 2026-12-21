@@ -301,10 +301,10 @@ impl CacheRow {
 }
 
 /// Build the hostfile snapshot from the live tables. Scans all hubs including
-/// dead rows (up to 1,500 G2 or 192 G1) and caches (50 G2 or 24 G1) for
-/// the cron, or a request
-/// when the stored snapshot is missing or stale, at most once per
-/// `memo::LIVE_TTL` per isolate.
+/// dead rows (up to 1,500 G2 or 192 G1) and caches (50 G2 or 24 G1). Run by
+/// the cron, and by a get whose stored snapshot is missing, stale or
+/// unparsable: per isolate, at most once per `memo::LIVE_TTL` after a
+/// successful scan and once per `memo::ERROR_TTL` after a failed one.
 pub async fn live_snapshot(db: &D1Database, now: u64) -> Result<Snapshot> {
     let hubs = rows(
         db.prepare(
@@ -798,9 +798,10 @@ fn hub_values(ip: &str, claim: &HubClaim, now: u64) -> [JsValue; 8] {
     ]
 }
 
-/// Store a submitted cache as `pending`, and count it, in one batch. Writes 2
-/// rows; like [`insert_hub`], the counter adds only the rows the insert
-/// changed.
+/// Store a submitted cache as `pending`, and count it, in one batch. Writes 3
+/// rows: the cache, its `caches_host` index entry and the counter. A G2 row
+/// has no `source_group`, so `caches_source_group` gets no entry. Like
+/// [`insert_hub`], the counter adds only the rows the insert changed.
 pub async fn insert_cache(
     db: &D1Database,
     url: &CacheUrl,
@@ -1226,11 +1227,12 @@ fn verdict_sql(g1: bool) -> String {
 ///   candidate (one that registered itself meanwhile stays).
 ///
 /// Writes: 1 row per verdict, deleted candidate, inserted candidate, purged
-/// or evicted row and pinged cache (deletion also removes the host index
-/// entry and, on G1, the source index entry), and per `dead_caches` record written or
-/// expired. Reads: the verdict and delete statements look rows up by primary
-/// key; the purge and the eviction each scan `hubs`, and the expiry scans
-/// `dead_caches` ([`dead_cache_statements`]).
+/// or evicted row, verified or failed cache, and `dead_caches` record written
+/// or expired. A deleted cache writes 2 rows: the row and its `caches_host`
+/// entry, and on G1 a third, its `caches_source_group` entry. Reads: the
+/// verdict and delete statements look rows up by primary key; the purge and
+/// the eviction each scan `hubs`, and the expiry scans `dead_caches`
+/// ([`dead_cache_statements`]).
 pub async fn apply_cron(db: &D1Database, now: u64, w: &CronWrites, g1: bool) -> Result<Removed> {
     use gwc_core::verify::CacheAction;
     let json = |v: &serde_json::Value| JsValue::from(v.to_string());

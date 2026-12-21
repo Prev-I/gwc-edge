@@ -2,6 +2,9 @@
 
 One file per decision, numbered in the order they were taken. A decision is
 changed by a new record that supersedes the old one, never by editing it.
+The only edits an accepted record takes are its status line, cross-references
+to records that amend or supersede it, and dated notes correcting a fact; its
+decision text stays as it is.
 
 A record may first be *proposed* in a pull request. Until it is accepted or
 rejected it is not a decision, and may be revised. Its status line then changes
@@ -13,10 +16,10 @@ number either way, and from then on the rule above applies.
 | [0001](0001-d1-for-all-state.md) | D1, not KV, holds all state |
 | [0002](0002-shareaza-is-the-oracle.md) | Shareaza is the protocol oracle; no reply may cost the cache its place |
 | [0003](0003-hostfile-from-a-cron-rendered-snapshot.md) | Gets are served from a cron-rendered snapshot |
-| [0004](0004-sampled-request-counters.md) | Request counters are sampled, 1 in 8 |
+| [0004](0004-sampled-request-counters.md) | Request counters are sampled, 1 in 8 (amended by 0031) |
 | [0005](0005-rate-limiting-binding.md) | Rate limiting uses the Workers Rate Limiting binding |
 | [0006](0006-capacity-caps-and-who-may-enter.md) | Capacity caps, and what may enter `hubs` (amended by 0011 and 0012) |
-| [0007](0007-degraded-mode.md) | Degraded mode: the protocol minimum, no further D1 access |
+| [0007](0007-degraded-mode.md) | Degraded mode: the protocol minimum, no further D1 access (amended by 0030) |
 | [0008](0008-landing-page-and-non-protocol-routes.md) | Landing page, robots, methods, alias hosts (amended by 0024) |
 | [0009](0009-one-log-line-per-request.md) | One structured log line per request |
 | [0010](0010-the-write-path.md) | The write path: what an update stores (partly superseded by 0011) |
@@ -27,7 +30,7 @@ number either way, and from then on the rule above applies.
 | [0015](0015-deployment-and-frozen-migrations.md) | Deployment renders its config; migrations are frozen from v0.1.0 (amended by 0018 and 0021) |
 | [0016](0016-operator-seeding.md) | Operator seeding from another cache; a re-registering hub becomes source `update` (amends 0012; amended by 0027) |
 | [0017](0017-cache-url-names-and-dns-rebinding.md) | Cache URL names that cannot be public are refused; DNS rebinding toward clients remains |
-| [0018](0018-deploys-require-green-ci.md) | Every deploy, manual ones included, requires green CI on the exact commit (amends 0015; amended by 0025) |
+| [0018](0018-deploys-require-green-ci.md) | Every run of the deploy workflow, manual ones included, requires green CI on the exact commit; `scripts/deploy.sh` run by hand has no gate (amends 0015; amended by 0025) |
 | [0019](0019-sockets-that-cannot-close.md) | A socket whose connect never settles cannot be closed early; leaks are measured, and expected after timeouts (amends 0012; amended by 0020) |
 | [0020](0020-leaked-slots-come-back.md) | A leaked socket's slot comes back when its close completes; the run waits up to 15 s for one (amends 0019) |
 | [0021](0021-advertise-to-verified-caches.md) | Behind a deployment flag that is off by default, the cron advertises this cache to verified caches whose urlfile reply shows it missing, at most once in 30 days per host, never to Skulls (amends 0012, 0015 and 0023) |
@@ -38,3 +41,5 @@ number either way, and from then on the rule above applies.
 | [0026](0026-start-up-dominates-cpu-time.md) | Start-up dominates the Worker's CPU time; a 22 % smaller module (request URL split without `url`) did not measurably lower it; the module keeps a byte budget (qualifies the 10 ms budget) |
 | [0027](0027-seeding-from-the-known-caches.md) | Without a named source, seeding asks the known caches in order and adds them all before the source's own list (amends 0016) |
 | [0028](0028-classic-gnutella.md) | Proposed opt-in HTTP Gnutella support with a separate database and schedule |
+| [0030](0030-snapshot-write-back-does-not-degrade.md) | A failed snapshot write-back is logged and counted as a D1 error, but does not degrade the reply (amends 0007) |
+| [0031](0031-request-counters-as-built.md) | Request counters as built: hourly `request_log` rows, about 12,500 expected writes per 100,000 requests, `clients_seen` unused, no expiry (amends 0004) |

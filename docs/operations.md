@@ -169,7 +169,7 @@ invocation log.
 
 | Field | Meaning |
 |---|---|
-| `hubs.served` | Hubs a hostfile lists now: `verified` plus `alive_full`. |
+| `hubs.served` | Hubs a hostfile could list at the last cron run: `verified` and `alive_full` hubs seen within the 2 h listing window, before a reply's count limit and its /24 and /16 limits. |
 | `hubs.verified`, `alive_full` | Servable hubs seen within the 2 h listing window, at the last cron run. |
 | `hubs.unverified`, `dead` | All hubs with that status, whatever their age. |
 | `hubs.total` | Every row in `hubs`, expired ones included. |
@@ -262,8 +262,11 @@ two failures delete the cache from the client.
 - Symptom: `outcome: degraded` lines and `d1_error` lines; `/healthz` `database: error`;
   `health` counts rising in `/stats` once D1 is back.
 - Effect: clients still get a successful reply (pong and the cache's own URL),
-  just no hubs. Nothing to do but wait for 00:00 UTC; then find what used the
-  budget (`d1_ms`, request volume by `kind`).
+  with only the hubs and caches the isolate still remembers from its last
+  snapshot; a hub drops out 2 hours after it was last seen (ADR-0007,
+  `docs/protocol.md`). Nothing to do but wait for
+  00:00 UTC; then find what used the budget (`d1_ms`, request volume by
+  `kind`).
 
 **Cron failing or cut short.** The Free plan's limit is 10 ms of CPU per
 Cron Trigger, but a `cpuTime` above it is not a symptom by itself: the

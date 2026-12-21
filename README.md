@@ -29,7 +29,9 @@ What it does:
   a day. Gets are served from a cron-rendered snapshot; counters are sampled;
   rate limits use the Workers binding (`docs/adr/`).
 - **Keeps answering when D1 is down or over quota.** The replies are still
-  correct, just without hubs (ADR-0007).
+  correct. A get lists only the hubs and caches the isolate still remembers
+  from its last snapshot; a hub drops out 2 hours after it was last seen
+  (ADR-0007).
 - **Shows its own state**: a landing page at `/`, `/stats` (JSON) and
   `/healthz`, plus one structured log line per request
   (`docs/operations.md`).

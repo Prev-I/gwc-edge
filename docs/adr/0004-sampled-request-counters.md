@@ -1,6 +1,8 @@
 # ADR-0004: Request counters are sampled, 1 in 8
 
-**Status:** accepted, 2026-10-23.
+**Status:** accepted, 2026-10-23. Amended by ADR-0031 (2026-12-21):
+`clients_seen` is never written, the 12,500 writes a day are an expectation
+and not a cap, and `request_log` rows never expire.
 
 ## Context
 `/stats` reports requests by kind, scheme and client over 24 hours. Counting
