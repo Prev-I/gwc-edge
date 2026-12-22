@@ -288,3 +288,9 @@ triggers and concurrency settings and no code:
   - the status lines of ADR-0015, ADR-0018 and ADR-0025.
 - **What it does not cover:** as in ADR-0018, someone with the token who
   runs `wrangler deploy` by hand.
+
+Note, 2026-12-22, cutover: the last deploy started by a merge put `3bdb6b7`
+(`main` after #67, `v0.7.0` plus tests, tooling and documentation) in
+production, with migrations `0001` to `0005` applied. The merge of this
+record's implementation (#57) deployed nothing. Release `v0.7.1` is the
+first to be deployed from its tag.
