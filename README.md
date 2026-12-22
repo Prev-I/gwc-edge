@@ -5,7 +5,8 @@ the Cloudflare Workers Free plan and stores its state in Cloudflare D1.
 
 Classic Gnutella (G1) is an opt-in HTTP prototype. See
 [ADR-0028](docs/adr/0028-classic-gnutella.md) for the separate D1 database,
-schedule, limits and Gnutonium field check. Automated deploys remain G2-only.
+schedule, limits and Gnutonium field check. Automated deploys turn it on only
+when `GWC_G1_DATABASE_ID` is set.
 
 A GWebCache is a small HTTP service that bootstraps peer-to-peer clients:
 - G2 hubs register themselves with it;
@@ -103,7 +104,10 @@ a GitHub account.
 7. **Enable `prod-smoke`** in the Actions tab: scheduled workflows stay
    disabled in a fork until you enable them. It reports a failure by opening
    an issue, so make sure Issues are enabled (Settings → General →
-   Features).
+   Features). A fork that turns G1 on (by setting `GWC_G1_DATABASE_ID`, as
+   step 4's variables) must enable `g1-guard` the same way and set the two
+   secrets it reads (`docs/operations.md`, "The G1 soak"): without it nothing
+   watches the daily quotas.
 8. **To update,** use **Sync fork** on the fork's page, then deploy the new
    release as in step 6. GitHub does not document whether creating or syncing
    a fork copies upstream's tags, so an update may need git: fetch the tag
@@ -258,7 +262,10 @@ In the repository settings:
    `prod-smoke` workflow reads it too. Optionally `GWC_ADVERTISE`: `on`
    lets the cron advertise this cache to verified caches that do not list
    it (ADR-0021); unset, or `off`, is the default. Any other value fails the
-   deploy.
+   deploy. Optionally `GWC_G1_DATABASE_ID`: the id of a pre-created
+   `gwc-edge-g1` D1 database turns classic Gnutella on (ADR-0028); unset is
+   the default, G1 off. Set it only as `docs/operations.md`, "The G1 soak",
+   describes.
 4. **Protect the release tags** before the first tag deploys: a tag ruleset on
    `refs/tags/v*` that forbids deletion, update and non-fast-forward, with no
    bypass actor. Anyone with write access can push a tag or start the
@@ -274,6 +281,12 @@ changes to zone settings break Shareaza without failing anything else, which
 is why this check exists. GitHub disables scheduled workflows after 60 days
 without repository activity: re-enable it in the Actions tab when that
 happens.
+
+`.github/workflows/g1-guard.yml` runs every hour while `GWC_G1_DATABASE_ID`
+is set. It projects the account's daily quotas, and when one is about to run
+out it deploys with G1 off and opens an issue (`docs/operations.md`, "The G1
+soak"). It needs the repository secrets `CLOUDFLARE_ANALYTICS_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID`.
 
 ### 5. After deploying
 

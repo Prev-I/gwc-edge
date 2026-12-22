@@ -1,7 +1,7 @@
 // Tests for ci-gate.mjs, with the GitHub API mocked: `node --test scripts/*.test.mjs`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compareVersions, decide, gate, parseRelease, workspaceVersion } from "./ci-gate.mjs";
+import { API_UNAVAILABLE, compareVersions, decide, gate, listTags, parseRelease, workspaceVersion } from "./ci-gate.mjs";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -765,6 +765,25 @@ test("decide asks for what it lacks and never decides from a missing fact", () =
   assert.deepEqual(decide({ ...known, history: true, cargoToml: cargo(), runs: [ciRun()] }), { need: "tags" });
   const all = decide({ ...known, history: true, cargoToml: cargo(), runs: [ciRun()], tags: [TAG] });
   assert.deepEqual([all.deploy, all.sha, all.tag], [true, COMMIT, TAG]);
+});
+
+test("only a refusal caused by the API starts with API_UNAVAILABLE, so a caller can tell it from a verdict on the tag", async () => {
+  const down = await run(new Map(world()).set(path.tip, new Error("HTTP 502")));
+  assert.ok(down.reason.startsWith(`${API_UNAVAILABLE}: `), down.reason);
+  for (const r of [await run({ tagRef: null }), await run({ runs: [ciRun({ conclusion: "failure" })] }), await run({ cargo: file(cargo("9.9.9")) })]) {
+    refused(r);
+    assert.ok(!r.reason.startsWith(API_UNAVAILABLE), r.reason);
+  }
+});
+
+test("listTags reads every page of the tag list, until a short one", async () => {
+  const names = Array.from({ length: 205 }, (_, i) => `v0.0.${i}`);
+  const routes = new Map();
+  pages(names.map((name) => ({ name })), path.tags, (p, v) => routes.set(p, v));
+  const calls = [];
+  assert.deepEqual(await listTags("o/r", fakeApi(routes, calls)), names);
+  assert.deepEqual(calls, [path.tags(1), path.tags(2), path.tags(3)]);
+  await assert.rejects(listTags("o/r", async () => ({})), /not a list/);
 });
 
 // The CLI as the workflow runs it, with a fake `gh` first on PATH.

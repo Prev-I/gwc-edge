@@ -33,8 +33,12 @@
     "CANONICAL_URL": "http://gwc.example.org/",
     "HOSTFILE_COUNT": "20",
     "URLFILE_COUNT": "20",
-    // Comma-separated vendor codes that get no hosts. CRUX is CruxP2P.
-    "CLIENT_DENYLIST": "CRUX",
+    // Comma-separated vendor codes that get no hosts. CRUX is CruxP2P. FOXY is
+    // Foxy, a second layer: is_quotable_vendor already blanks that vendor in
+    // every host line, since Shareaza fails a whole reply on it
+    // (docs/protocol.md), and the G1 handshake rejects a Foxy user agent. The
+    // denylist also refuses a Foxy client's own requests.
+    "CLIENT_DENYLIST": "CRUX,FOXY",
     // "on" lets the cron advertise this cache to verified caches (ADR-0021).
     // Off here; deploy.sh sets it from GWC_ADVERTISE.
     "ADVERTISE": "off"

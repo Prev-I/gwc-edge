@@ -13,6 +13,11 @@ name: deploy
 #   variable  GWC_CANONICAL_URL   the cache's public http:// URL
 #   variable  GWC_ADVERTISE       optional: on advertises this cache to
 #             verified caches (ADR-0021); unset means off
+#   variable  GWC_G1_DATABASE_ID  optional: the id of the pre-created gwc-edge-g1
+#             database; set means G1 is on (ADR-0028), unset means off. A run
+#             started by hand with g1_off deploys with G1 off whatever it says
+#             (docs/operations.md, "The G1 soak"); .github/workflows/g1-guard.yml
+#             starts such a run when the daily quotas are projected to run out
 # Until the two secrets and GWC_CANONICAL_URL are set, the job only says so
 # and succeeds.
 #
@@ -38,6 +43,11 @@ on:
         type: string
       rollback:
         description: "Allow a tag lower than the highest release tag"
+        required: false
+        type: boolean
+        default: false
+      g1_off:
+        description: "Deploy with G1 off, whatever GWC_G1_DATABASE_ID says (ADR-0028)"
         required: false
         type: boolean
         default: false
@@ -76,6 +86,13 @@ jobs:
     env:
       GWC_CANONICAL_URL: ${{ vars.GWC_CANONICAL_URL }}
       GWC_ADVERTISE: ${{ vars.GWC_ADVERTISE }}
+      # G1 is on when the variable is set (ADR-0028), unless a run started by hand
+      # asked for g1_off. Then deploy.sh gets an empty id and renders no G1
+      # database and no G1 schedule. A run that follows CI has no inputs, so it
+      # follows the variable. `a && b || ''` gives b when a holds, and '' when b
+      # is empty too: an unset variable is G1 off. format() reads the input as
+      # text, whether the runner hands it over as a boolean or as a string.
+      GWC_G1_DATABASE_ID: ${{ format('{0}', inputs.g1_off) != 'true' && vars.GWC_G1_DATABASE_ID || '' }}
     steps:
       # The secrets reach only this step and the deploy step, not the tool
       # installers in between.
@@ -151,6 +168,7 @@ jobs:
           TAG: ${{ steps.gate.outputs.tag }}
           SHA: ${{ steps.gate.outputs.sha }}
           WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-output.ndjson
+          G1_OFF_REQUESTED: ${{ inputs.g1_off }}
         run: |
           # The deploy has succeeded; a failed lookup must not turn it red.
           version=$(node -e '
@@ -159,9 +177,18 @@ jobs:
             if (!/^[0-9a-f-]{8,64}$/i.test(id ?? "")) process.exit(1);
             console.log(id);
           ' "$WRANGLER_OUTPUT_FILE_PATH" 2>/dev/null) || version="unknown (no deploy record)"
+          # deploy.sh turned G1 on exactly when GWC_G1_DATABASE_ID was not empty.
+          if [ -n "$GWC_G1_DATABASE_ID" ]; then
+            g1="on"
+          elif [ "$G1_OFF_REQUESTED" = "true" ]; then
+            g1="off (asked for with g1_off)"
+          else
+            g1="off (GWC_G1_DATABASE_ID is not set)"
+          fi
           {
             echo "## Deployed"
             echo "- tag: \`$TAG\`"
             echo "- commit: \`$SHA\`"
             echo "- Worker version: \`$version\`"
+            echo "- G1: $g1"
           } >> "$GITHUB_STEP_SUMMARY"

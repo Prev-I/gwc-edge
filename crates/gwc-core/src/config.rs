@@ -277,6 +277,25 @@ mod tests {
     }
 
     #[test]
+    fn the_shipped_wrangler_configs_deny_crux_and_foxy() {
+        // FOXY is a second layer, denied beside CRUX before G1 is on
+        // (ADR-0028): is_quotable_vendor already blanks that vendor in a host
+        // line, and the handshake rejects a Foxy user agent. The denylist
+        // refuses a Foxy client's own requests.
+        for cfg in [
+            include_str!("../../../wrangler.jsonc"),
+            include_str!("../../../wrangler.no-d1.jsonc"),
+        ] {
+            let value = cfg
+                .split("\"CLIENT_DENYLIST\": \"")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .expect("CLIENT_DENYLIST in a shipped wrangler config");
+            assert_eq!(parse_denylist(value), ["CRUX", "FOXY"]);
+        }
+    }
+
+    #[test]
     fn advertise_is_on_only_for_on() {
         let base = ("CANONICAL_URL", "http://gwc.example.org/");
         assert!(!Config::from_vars(vars(&[base])).unwrap().advertise);

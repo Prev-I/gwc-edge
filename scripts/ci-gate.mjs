@@ -130,6 +130,9 @@ export function workspaceVersion(text) {
   return tables === 1 ? version : null;
 }
 
+/** How the reason of a refusal starts when the GitHub API failed, which says nothing about the tag. */
+export const API_UNAVAILABLE = "GitHub API unavailable";
+
 const refuse = (reason) => ({ deploy: false, reason });
 const need = (fact) => ({ need: fact });
 
@@ -325,18 +328,20 @@ const FETCH = {
     if (ids.size !== total) throw new Error(`read ${ids.size} distinct CI runs of ${total}`);
     return runs;
   },
-  // Every page of the tag list, until a short one.
-  tags: async (f, api) => {
-    const names = [];
-    for (let n = 1; n <= MAX_TAG_PAGES; n += 1) {
-      const page = await api(`repos/${f.repo}/tags?per_page=${PAGE}&page=${n}`);
-      if (!Array.isArray(page)) throw new Error("the tag list is not a list");
-      names.push(...page.map((t) => t.name));
-      if (page.length < PAGE) return names;
-    }
-    throw new Error(`${MAX_TAG_PAGES * PAGE} tags or more: the tag list is not read to its end`);
-  },
+  tags: (f, api) => listTags(f.repo, api),
 };
+
+/** Every page of the tag list, until a short one. */
+export async function listTags(repo, api) {
+  const names = [];
+  for (let n = 1; n <= MAX_TAG_PAGES; n += 1) {
+    const page = await api(`repos/${repo}/tags?per_page=${PAGE}&page=${n}`);
+    if (!Array.isArray(page)) throw new Error("the tag list is not a list");
+    names.push(...page.map((t) => t.name));
+    if (page.length < PAGE) return names;
+  }
+  throw new Error(`${MAX_TAG_PAGES * PAGE} tags or more: the tag list is not read to its end`);
+}
 
 /**
  * Gather the facts through `api(path)`, asking `decide` which one it needs
@@ -352,12 +357,12 @@ export async function gate({ event, ref, repo, tag, rollback, trigger, api }) {
       if (facts[r.need] === undefined) throw new Error(`no ${r.need} in the reply`);
     }
   } catch (e) {
-    return refuse(`GitHub API unavailable: ${e.message}`);
+    return refuse(`${API_UNAVAILABLE}: ${e.message}`);
   }
 }
 
 /** `gh api`, authenticated by GH_TOKEN. A 404 is null: the thing is not there. */
-function ghApi(path) {
+export function ghApi(path) {
   try {
     return JSON.parse(execFileSync("gh", ["api", path], { encoding: "utf8", stdio: "pipe", maxBuffer: MAX_REPLY_BYTES }));
   } catch (e) {
