@@ -82,21 +82,27 @@ Missing evidence or an API failure fails the job (fail closed).
 3. For an automatic run, that commit is the commit of the CI run that
    triggered the workflow.
 4. The commit is on `main`'s first-parent history: walking first parents
-   from `main`'s current tip reaches it within 1,000 commits. The walk reads
-   pages of 100 commits from `main`'s tip, about ten API calls, and follows
-   the first parents through the commits it has fetched. A merged branch's
-   own commits are reachable from `main` but are not on that path, so a tag
-   on one of them does not deploy.
+   from `main`'s current tip, read from its exact ref, reaches it within
+   1,000 steps. The walk lists commits 100 at a time, from the tip and then
+   from each first parent it has not yet read, so the commits of merged
+   branches that a list holds are not steps. It makes at most 50 list
+   requests and refuses beyond. A merged branch's own commits are reachable
+   from `main` but are not on that path, so a tag on one of them does not
+   deploy.
 5. `[workspace.package] version` in `Cargo.toml` at that commit equals the
    tag without its `v`. The file is read through the contents API at the
-   SHA. A narrow, tested reader takes only that key and fails on anything
-   it does not recognise.
+   SHA. A narrow, tested reader takes only that key, accepts only plain
+   `bare_key = value` lines in the table whose value ends on the line, and
+   fails on anything it does not recognise.
 6. CI passed on that exact commit. The latest counted run for the commit has
    completed with conclusion `success`. The latest run is the highest run
    number, then the highest attempt, as in ADR-0018. Counted runs are a push
    of the tag, a push to `main`, a run started by hand on `main` (ADR-0025)
    and a run started by hand on the tag (this ADR). The gate lists the runs
-   for the commit without a branch filter and keeps only those.
+   for the commit without a branch filter and keeps only those. It reads
+   every page, refuses when the pages do not add up to the total the API
+   counts or the total is above the 1,000 the API lists, and refuses when a
+   counted run lacks a valid run number or attempt.
    - Missing, queued, running, failed or cancelled CI refuses the deploy at
      once. The gate never waits.
 7. The tag is the highest release version among all the repository's tags.

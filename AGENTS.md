@@ -77,10 +77,11 @@ After changing `mise.toml`, run `mise lock` and commit both `mise.lock` and
 `mise.lock` no longer references. The stable Rust version is repeated in
 `.github/workflows/ci.yml` (both `install_args` and the toolchain check) and
 the README's install line: change them in the same commit. `deploy.yml` names
-no tool versions: it installs the ones the deployed commit's own `mise.toml`
-pins (ADR-0029). Two workflows use the runner's own tools on purpose: the
-deploy gate's step (`scripts/ci-gate.mjs`, ADR-0018, ADR-0029) and the
-`prod-smoke` workflow (`scripts/smoke.sh --prod`, and `gh` for its issue).
+only mise's own version: it installs the other tools at the versions the
+deployed commit's own `mise.toml` pins (ADR-0029). Two workflows use the
+runner's own tools on purpose: the deploy gate's step (`scripts/ci-gate.mjs`,
+ADR-0018, ADR-0029) and the `prod-smoke` workflow (`scripts/smoke.sh --prod`,
+and `gh` for its issue).
 
 ```bash
 rustc --version                      # the stable version mise.toml pins
@@ -109,7 +110,8 @@ is authoritative.
 
 **A merge to `main` deploys nothing.** Production deploys only from an
 annotated release tag `vX.Y.Z` that the owner pushes on a merged release
-commit, once CI passes on the tag (ADR-0029; the procedure is in
+commit, once CI passes on the tag. A deploy started by hand can rely on green
+CI for the same commit on `main` instead (ADR-0029; the procedure is in
 `docs/operations.md`, "Deploying safely").
 
 `scripts/deploy.sh --dry-run` uploads nothing, but it replaces

@@ -811,7 +811,10 @@ the instance down with `scripts/teardown.sh drill`.
 `vX.Y.Z` on `main`'s first-parent history, with green CI on that commit
 (ADR-0029, ADR-0018, ADR-0025). A merge to `main` deploys nothing, so `main`
 may be ahead of production, and the version that replies carry names the
-deployed code. Order matters, because of what can fail between the two steps.
+deployed code. The daily `prod-smoke` check runs `scripts/smoke.sh` from
+`main` against the release in production, so a change to `smoke.sh` must stay
+compatible with that release until the next one is deployed. Order matters,
+because of what can fail between the two steps.
 
 **Releasing.**
 1. A release pull request moves `[workspace.package] version` in `Cargo.toml`
@@ -823,9 +826,11 @@ deployed code. Order matters, because of what can fail between the two steps.
    lightweight tag, and the gate refuses one. CI runs on the tag, and the
    deploy follows when it passes. The run summary records the tag, the commit
    and the Worker version deployed.
-4. If the deploy is refused or fails, fix the cause, then start `deploy` by
-   hand from `main` (Actions → deploy → Run workflow) with the `tag` input.
-   Re-running the old run would replay it with `main` as it was then.
+4. If the deploy is refused, fails or is cancelled, fix the cause (a
+   cancelled one, replaced by a newer pending deploy, has none), then start
+   `deploy` by hand from `main` (Actions → deploy → Run workflow) with the
+   `tag` input. Re-running the old run would replay it with `main` as it was
+   then.
 5. Once the deploy and its smoke check have succeeded, publish the GitHub
    Release from the tag. A run that skipped the deploy because the
    configuration was missing is not a release.
@@ -833,7 +838,7 @@ deployed code. Order matters, because of what can fail between the two steps.
 Every code change needs a release; an urgent fix is a patch release, one
 release pull request and one tag. A change of variables, such as
 `GWC_ADVERTISE`, needs only a run of `deploy` started by hand for the
-deployed tag.
+deployed tag, with `rollback` set when that tag is lower than the highest.
 
 **Release tags.** The ruleset `release-tags` (`refs/tags/v*`: no deletion, no
 update, no non-fast-forward, no bypass actor) is in place before the first tag
@@ -841,10 +846,13 @@ deploys, so a tag cannot be moved. A mistaken high tag such as `v9.0.0` blocks
 the automatic deploy of every lower version. To remove it, switch the ruleset
 off, delete the tag, and switch the ruleset on again. Deploying is the owner's
 alone because the owner is the only writer: anyone with write access can push
-a tag, start the workflow or re-run a deploy, and so can a GitHub App or a
-deploy key with write access. Before anyone else gets write access, restrict
-tag creation to the owner with a separate ruleset, add required reviewers to
-the `production` environment, and review who may start or re-run the workflow.
+a tag, start the workflow or re-run a deploy, and so can a GitHub App with
+write access. A deploy key with write access can push a tag, and CI and the
+deploy follow, but the key does not itself start or re-run a workflow: that
+takes a token with Actions write access. Before anyone else gets write access,
+restrict tag creation to the owner with a separate ruleset, add required
+reviewers to the `production` environment, and review who may start or re-run
+the workflow.
 
 **Schema changes are expand, then contract.** A migration lands while the
 previous Worker is still serving, and stays if the new Worker never
@@ -931,16 +939,23 @@ with green CI?" fails with an `::error::` saying why:
 - **The tag name is not `vMAJOR.MINOR.PATCH`** (decimal, no leading zeroes), or
   the `tag` input is empty or mistyped: start `deploy` again with the right
   name.
-- **The tag does not exist, is lightweight, or points at a tag:** create it
-  again with git as an annotated tag on a commit. A lightweight tag comes from
+- **The tag does not exist:** create it with git as an annotated tag on the
+  release commit, and push it.
+- **The tag is lightweight, or points at a tag:** a lightweight tag comes from
   GitHub's "Create a new release" form. A tag cannot be moved while the
   ruleset is on (see "Release tags" above), so a wrong one is replaced by a
   new patch release.
 - **The tag is on another commit than the CI run's** (automatic runs only):
-  the tag was moved or recreated after CI started. Start `deploy` by hand.
-- **The commit is not on `main`'s first-parent history, or is older than its
-  last 1,000 commits:** it is unmerged, a merged branch's own commit, or
-  too far back. Tag the merge commit on `main`.
+  first check which commit the tag names now
+  (`git ls-remote origin 'refs/tags/vX.Y.Z^{}'`) and why it is not the one CI
+  tested. The ruleset keeps a tag from moving, so the tag was deleted and
+  recreated while the ruleset was off, or the CI run was one started by hand on
+  a branch of that name.
+  Start `deploy` by hand only when the commit the tag names is the one to
+  release; the gate then checks CI on that commit.
+- **The commit is not on `main`'s first-parent history, or is more than 1,000
+  first parents behind its tip:** it is unmerged, a merged branch's own
+  commit, or too far back. Tag the merge commit on `main`.
 - **The `Cargo.toml` version differs from the tag,** or the gate cannot read
   `[workspace.package] version`: the release pull request did not move the
   version. Publish a new patch release.

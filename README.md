@@ -73,21 +73,33 @@ a GitHub account.
    (ADR-0018, ADR-0025). Which tag depends on your fork:
    - **Your `main` is upstream's, and the fork has the release tags:** run
      `ci` by hand on the tag (Actions → ci → Run workflow, choosing the tag
-     under "Use workflow from"). This needs only the browser.
+     under "Use workflow from"). This needs only the browser. A tag you push
+     starts `ci` only if the tagged commit's own `ci.yml` has the tag trigger
+     (ADR-0029), which `v0.7.0` and the tags before it lack, so for those start
+     `ci` by hand. The tags up to `v0.5.0` have no `workflow_dispatch` in their
+     `ci.yml` either: `ci` cannot be started on them, so deploy a later tag.
    - **Your `main` has commits of its own:** a sync brings upstream's changes
      in through a merge commit whose first parent is yours, so upstream's
      release commits are off your first-parent history and the gate refuses
      their tags. Tag your own commit, as in the next case.
    - **The fork has no release tag, or you want your own:** create an
      annotated tag with git or the API on a commit of your `main` whose
-     workspace version matches it, and push it; the push starts `ci`:
+     workspace version matches it, and push it. The push starts `ci` if that
+     commit has the tag trigger in its `ci.yml`; on an older commit, start `ci`
+     by hand as above:
 
      ```bash
-     git tag -a v0.7.0 -m v0.7.0 <commit> && git push origin v0.7.0
+     git tag -a vX.Y.Z -m vX.Y.Z <commit> && git push origin vX.Y.Z
      ```
 
      Never create it through GitHub's "Create a new release" form: it makes a
      lightweight tag, which the gate refuses.
+
+     If the fork already has a tag of that name on a commit the gate refuses,
+     such as upstream's tag after your `main` diverged, do not reuse the name:
+     a tag cannot be moved while the ruleset is on. Choose a version above
+     every tag in the fork, set `[workspace.package] version` in `Cargo.toml`
+     to it in a release commit on your `main`, and tag that commit.
 7. **Enable `prod-smoke`** in the Actions tab: scheduled workflows stay
    disabled in a fork until you enable them. It reports a failure by opening
    an issue, so make sure Issues are enabled (Settings → General →
@@ -219,8 +231,8 @@ to `main` deploys nothing (ADR-0029). Either way the gate, `main`'s own
 `scripts/ci-gate.mjs`, first checks through the GitHub API that:
 - the tag is an annotated `vMAJOR.MINOR.PATCH` that points directly at a
   commit;
-- the commit is on `main`'s first-parent history (the last 1,000 commits) and
-  its `Cargo.toml` version is the tag's;
+- the commit is on `main`'s first-parent history (within 1,000 first parents
+  of its tip) and its `Cargo.toml` version is the tag's;
 - CI passed on that exact commit (ADR-0018, ADR-0025);
 - the tag is the highest release version. A run started by hand with
   `rollback` set may deploy a lower one.
@@ -251,9 +263,9 @@ In the repository settings:
    `refs/tags/v*` that forbids deletion, update and non-fast-forward, with no
    bypass actor. Anyone with write access can push a tag or start the
    workflow, and the tagged commit's scripts run with the production token.
-   Until the owner is the only writer, restrict tag creation to the owner
-   too, and add required reviewers to the `production` environment
-   (ADR-0029).
+   Before anyone else gets write access, restrict tag creation to the owner
+   with a ruleset of its own, and add required reviewers to the `production`
+   environment (ADR-0029).
 
 `.github/workflows/prod-smoke.yml` runs `smoke.sh --prod` every day. When it
 fails it opens an issue labelled `prod-smoke` (Issues must be enabled), or
