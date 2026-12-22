@@ -111,9 +111,10 @@ Missing evidence or an API failure fails the job (fail closed).
 - **The workflow then checks out the validated commit, installs the tools
   that commit's `mise.toml` pins, and runs its `scripts/deploy.sh`.**
   `deploy.yml` names the deploy tools without versions (`rust node
-  npm:wrangler cargo:worker-build`), so the fuzzing nightly and the
-  development tools are not installed. The only version it still names is
-  mise's own. Migrations, deploy and the
+  npm:wrangler cargo:worker-build`), so the development tools are not
+  installed. Naming `rust` still installs every Rust toolchain that
+  `mise.toml` lists, the fuzzing nightly included; the stable one stays
+  active. The only version it still names is mise's own. Migrations, deploy and the
   smoke check run in the same order as before (ADR-0015).
 - **The tagged commit's scripts run with the production token.** That is
   `deploy.sh` and the scripts it calls, the tools its `mise.toml` installs
