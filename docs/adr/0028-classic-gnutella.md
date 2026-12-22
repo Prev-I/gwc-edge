@@ -21,15 +21,22 @@ and more keeps the gate open until explained; the lost race is covered by
 `scripts/integration.sh`, not measured live.
 
 Note, 2026-12-22: the first full drill ran on a test instance, its cases and
-billed hours from 09:00 to 11:00 UTC. Every case passed (the lost race skipped, as above). Each of the 17
-measured operations matched its local figure statement by statement and stayed
-within this record's figures. Cloudflare's hourly totals for the instance's G1
-database equalled the measured rows exactly: 472 statements, 9,745 rows read,
-1,046 written. In the switch-off rehearsal the G1 schedule left Cloudflare's
-list 28 s after the redeploy started and fired once more 108 s later. That run
-reached the redeployed Worker, which has G1 off, and stopped before any D1
-call: G1's D1 cost ends with the redeploy once runs already dispatched finish
-([runbook](../operations.md#running-the-abuse-drill)). The decision is unchanged.
+billed hours from 09:00 to 11:00 UTC. Every case passed (the lost race skipped,
+as above). Each of the 17 measured operations matched its local figure
+statement by statement and stayed within this record's figures. Cloudflare's
+hourly totals for the instance's G1 database equalled the measured rows
+exactly: 472 statements, 9,745 rows read, 1,046 written. In the switch-off
+rehearsal the G1 schedule left Cloudflare's list 28 s after the redeploy
+started and fired once more 108 s later. That run reached the redeployed
+Worker, which has G1 off, and stopped before any D1 call: G1's D1 cost ends
+with the redeploy once runs already dispatched finish
+([runbook](../operations.md#running-the-abuse-drill)). The decision is
+unchanged.
+
+Note, 2026-12-22: the owner accepted gate 2 (*Before switching G1 on*) on
+that run's results ([#64](https://github.com/Prev-I/gwc-edge/pull/64)).
+Gates 3 (the Gnutonium 2.3.0 test) and 4 (the soak) remain. The decision is
+unchanged.
 
 ## Isolation
 
