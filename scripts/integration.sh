@@ -12,7 +12,7 @@
 # Usage: scripts/integration.sh      (needs mise tools on PATH)
 # Env:   GWC_PORT       port for wrangler dev (default 18789); the degraded
 #                       Worker uses the next port
-#        GWC_FAKE_PORT  first of the fake peers' 16 ports (default GWC_PORT + 10)
+#        GWC_FAKE_PORT  first of the fake peers' 17 ports (default GWC_PORT + 10)
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -25,6 +25,7 @@ fake_port="${GWC_FAKE_PORT:-$((port + 10))}"
 # blocked, which counts as a failed check.
 test_dial="4.2.2.1=127.0.0.1:$fake_port"                  # a hub with room
 test_dial+=",4.2.5.1=127.0.0.1:$((fake_port + 1))"       # a full hub, with X-Try-Hubs
+test_dial+=",4.2.5.2=127.0.0.1:$((fake_port + 16))"      # a full hub with two fresh candidates
 test_dial+=",4.2.6.1=127.0.0.1:$((fake_port + 2))"       # a leaf
 test_dial+=",4.2.7.1=127.0.0.1:$((fake_port + 4))"       # nothing listening
 test_dial+=",4.2.8.1=127.0.0.1:$((fake_port + 5))"       # never answers
@@ -98,7 +99,7 @@ for b in "$base" "$degraded_base"; do
     exit 1
   fi
 done
-for p in $(seq "$fake_port" $((fake_port + 15))); do
+for p in $(seq "$fake_port" $((fake_port + 16))); do
   if (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
     echo "port $p is already in use; set GWC_FAKE_PORT" >&2
     exit 1
@@ -329,6 +330,7 @@ g1_register() {
 # How many request lines in the Worker's log carry the update label $1. The
 # Worker's output is asynchronous, so callers wait for the count to move.
 g1_label_count() { grep -cF "\"update\":\"$1\"" "$log" || true; }
+g2_label_count() { grep -F '"net":"gnutella2"' "$log" | grep -cF "\"update\":\"$1\"" || true; }
 # The rate limiter counts in fixed windows of the wall clock (miniflare uses
 # floor(now / period)), so a minute boundary inside a sequence of five
 # updates resets the group allowance and the fifth passes. Start each such
@@ -801,6 +803,110 @@ done
 if grep -F '"net":"gnutella"' "$log" | grep -F '"outcome":"degraded"' >/dev/null; then
   fail "degraded G1 request"
 fi
+# The G2 caps, through the same Worker and the same metering (issue #63). The
+# G2 database of this phase is empty but for its counters, so each fixture is
+# written here: the caps and the figures below come from the docs, not from
+# this run. The caps are 500 live hubs, 150 unverified candidates and 50
+# caches (ADR-0011; gwc_core::update). A refused hub update reads the hub row
+# (`store::read_hub`, 1 row) and the hubs_live counter (`read_counter`, 1 row)
+# and writes nothing; a refused cache reads at most 4 rows (`read_caches_for_host`)
+# and the caches counter (1 row) and writes nothing.
+g2_sql() {
+  wrangler d1 execute DB --local --persist-to "$state" -c "$g1_config" --json --command "$1"
+}
+# "caches=N hubs_live=N hubs_unverified=N" of the G2 counters.
+g2_counts() {
+  g2_sql "SELECT group_concat(k || '=' || n, ' ') AS c FROM (SELECT * FROM counts ORDER BY k)" |
+    grep -o '"c": "[^"]*"' | cut -d'"' -f4
+}
+# One metered G2 update from its own address $1 (the hub's own, as Shareaza
+# sends it) with the extra query $2, which must make the request log the
+# update label $3. Sets $headers to the cost headers.
+g2_measure() {
+  local ip=$1 query=$2 label=$3 before deadline=$((SECONDS + 5))
+  before="$(g2_label_count "$label")"
+  headers="$(curl -fsS -D - -o /dev/null -H 'X-Test-Meter: 1' -H "CF-Connecting-IP: $ip" \
+    "$base?update=1&net=gnutella2&client=RAZA2.7.10.6$query" | tr -d '\r')"
+  until [ "$(g2_label_count "$label")" -gt "$before" ]; do
+    ((SECONDS < deadline)) || fail "G2 request never logged $label: $headers"
+    sleep 0.1
+  done
+}
+g2_hub() { g2_measure "$1" "&ip=$1:6346&x.leaves=5&uptime=7300&x.max=300" "$2"; }
+g2_now="$(date +%s)"
+
+# Hub cap. 499 live hubs leave room for exactly one more.
+g2_sql "
+  WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<498)
+  INSERT INTO hubs (ip,port,status,source,first_seen,last_seen,last_checked,failures)
+    SELECT '5.'||(i/250)||'.'||(i%250)||'.1',6346,'verified','update',1,$g2_now,$g2_now,0 FROM n;
+  UPDATE counts SET n=(SELECT count(*) FROM hubs WHERE status<>'dead') WHERE k='hubs_live';" >/dev/null
+[ "$(g2_counts)" = 'caches=0 hubs_live=499 hubs_unverified=0' ] || fail "G2 hub fixture: $(g2_counts)"
+g2_hub 6.1.1.1 ip:inserted
+[ "$(g2_counts)" = 'caches=0 hubs_live=500 hubs_unverified=0' ] || fail "G2 hub 500: $(g2_counts)"
+g2_hub 6.2.2.2 ip:full
+rows="$(g2_sql "SELECT count(*) AS n FROM hubs WHERE status<>'dead'" | grep -o '"n": [0-9]*')"
+[ "$rows" = '"n": 500' ] || fail "G2 hub cap: the table holds $rows"
+[ "$(g2_sql "SELECT count(*) AS n FROM hubs WHERE ip='6.2.2.2'" | grep -o '"n": [0-9]*')" = '"n": 0' ] \
+  || fail "G2 hub cap: the refused hub was stored"
+[ "$(g2_counts)" = 'caches=0 hubs_live=500 hubs_unverified=0' ] || fail "G2 hub cap moved the counters: $(g2_counts)"
+[ "$(g1_writes "$headers")" = 0 ] || fail "G2 hub refusal wrote: $headers"
+[ "$(g1_reads "$headers")" -ge 1 ] && [ "$(g1_reads "$headers")" -le 2 ] \
+  || fail "G2 hub refusal reads outside its two primary-key lookups: $headers"
+echo "integration: hub G2 refusal $(grep -i '^X-Test-Reads:' <<<"$headers")"
+
+# Cache cap. 49 stored caches leave room for one more.
+g2_sql "
+  WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<49)
+  INSERT INTO caches (url,host,status,first_seen,last_checked,last_verified)
+    SELECT 'http://fill'||i||'.example.net/','fill'||i||'.example.net','verified',1,$g2_now,$g2_now FROM n;
+  UPDATE counts SET n=(SELECT count(*) FROM caches) WHERE k='caches';" >/dev/null
+[ "$(g2_counts)" = 'caches=49 hubs_live=500 hubs_unverified=0' ] || fail "G2 cache fixture: $(g2_counts)"
+g2_measure 6.3.3.3 '&url=http://last.example.net/' url:inserted
+[ "$(g2_counts)" = 'caches=50 hubs_live=500 hubs_unverified=0' ] || fail "G2 cache 50: $(g2_counts)"
+g2_measure 6.4.4.4 '&url=http://over.example.net/' url:full
+[ "$(g2_sql "SELECT count(*) AS n FROM caches" | grep -o '"n": [0-9]*')" = '"n": 50' ] \
+  || fail "G2 cache cap: the table does not hold 50"
+[ "$(g2_sql "SELECT count(*) AS n FROM caches WHERE host='over.example.net'" | grep -o '"n": [0-9]*')" = '"n": 0' ] \
+  || fail "G2 cache cap: the refused URL was stored"
+[ "$(g2_counts)" = 'caches=50 hubs_live=500 hubs_unverified=0' ] || fail "G2 cache cap moved the counters: $(g2_counts)"
+[ "$(g1_writes "$headers")" = 0 ] || fail "G2 cache refusal wrote: $headers"
+[ "$(g1_reads "$headers")" -ge 1 ] && [ "$(g1_reads "$headers")" -le 5 ] \
+  || fail "G2 cache refusal reads more than its lookups: $headers"
+echo "integration: cache G2 refusal $(grep -i '^X-Test-Reads:' <<<"$headers")"
+
+# Unverified cap. The only hub due is 4.2.5.2, which the cron finds full and
+# which offers two fresh candidates, 4.2.3.1 (newer) and 4.2.3.3 (fake_peer).
+# The run takes what the counter leaves of 150: with 150 candidates counted it
+# takes none, with 149 it takes the newer one only. The cron recounts the
+# counters from the table, so each run starts from the hub row and the figures
+# written here.
+g2_run_cron() { curl "${curl_opts[@]}" -o /dev/null "${base}cdn-cgi/local/scheduled?cron=*/10+*+*+*+*" || fail "G2 cron trigger failed"; }
+g2_hub_row() { g2_sql "SELECT count(*) AS n FROM hubs WHERE ip='$1' AND $2" | grep -o '"n": [0-9]*'; }
+# The offering hub as the first run finds it, and the counter at $1 unverified.
+g2_offerer() {
+  g2_sql "
+    DELETE FROM hubs;
+    INSERT INTO hubs (ip,port,status,source,first_seen,last_seen) VALUES ('4.2.5.2',6346,'unverified','update',1,$g2_now);
+    UPDATE counts SET n=1 WHERE k='hubs_live';
+    UPDATE counts SET n=$1 WHERE k='hubs_unverified';" >/dev/null
+}
+g2_offerer 150
+g2_run_cron
+[ "$(g2_hub_row 4.2.5.2 "status='alive_full'")" = '"n": 1' ] || fail "G2 cron never handshook the full hub"
+[ "$(g2_sql "SELECT count(*) AS n FROM hubs WHERE ip LIKE '4.2.3.%'" | grep -o '"n": [0-9]*')" = '"n": 0' ] \
+  || fail "G2 cron admitted a candidate past 150 unverified"
+g2_offerer 149
+g2_run_cron
+[ "$(g2_hub_row 4.2.5.2 "status='alive_full'")" = '"n": 1' ] || fail "G2 cron never handshook the full hub at 149"
+[ "$(g2_sql "SELECT count(*) AS n FROM hubs WHERE ip LIKE '4.2.3.%'" | grep -o '"n": [0-9]*')" = '"n": 1' ] \
+  || fail "G2 cron did not admit exactly one candidate at 149 unverified"
+[ "$(g2_hub_row 4.2.3.1 "status='unverified' AND source='try_hubs'")" = '"n": 1' ] \
+  || fail "G2 cron admitted the older candidate, not the newer one"
+# The reconcile counts what the table holds: 4.2.5.2 is live and not
+# unverified, the one candidate is both.
+[ "$(g2_counts)" = 'caches=50 hubs_live=2 hubs_unverified=1' ] || fail "G2 cron counters after the cap: $(g2_counts)"
+
 # Break only this disposable database and check the failed run's log kind.
 g1_sql "ALTER TABLE snapshots RENAME TO unavailable" >/dev/null
 curl -fsS "$g1_trigger" >/dev/null

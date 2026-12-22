@@ -1,4 +1,5 @@
-// Only the isolated G1 phase of integration.sh uses this entry point.
+// Only the isolated G1 phase of integration.sh uses this entry point. It meters
+// both databases, so the same phase can price a G2 refusal.
 import Worker from "../crates/gwc-worker/build/index.js";
 
 // Force the normal sampled write so we can check its destination reliably.
@@ -38,7 +39,11 @@ function metered(db, cost, staleCache, staleRoom) {
     constructor: db.constructor,
     // The post-response sample has its own cost budget.
     prepare: (sql) => sql.startsWith("INSERT INTO request_log") ? db.prepare(sql) : wrap(db.prepare(sql)),
-    batch: async (queries) => (await db.batch(queries.map((q) => q.stmt))).map(count),
+    batch: async (queries) => {
+      // Raw statements (the request log's) are not metered.
+      const results = await db.batch(queries.map((q) => q.stmt ?? q));
+      return results.map((result, i) => (queries[i].stmt ? count(result) : result));
+    },
   };
 }
 
@@ -99,7 +104,11 @@ export default {
     const cost = { read: 0, written: 0 };
     const stale = h.get("X-Test-Stale-Cache");
     const staleRoom = h.has("X-Test-Stale-Room");
-    bindings = { ...bindings, G1_DB: metered(env.G1_DB, cost, stale, staleRoom) };
+    // G2 updates in this phase are metered too, by the same wrapper: a G1 request never reads DB.
+    // A binding the request removed stays removed.
+    bindings = { ...bindings };
+    if (bindings.DB) bindings.DB = metered(bindings.DB, cost, null, false);
+    if (bindings.G1_DB) bindings.G1_DB = metered(bindings.G1_DB, cost, stale, staleRoom);
     const response = await new Worker(ctx, bindings).fetch(request);
     response.headers.set("X-Test-Reads", cost.read);
     response.headers.set("X-Test-Writes", cost.written);
