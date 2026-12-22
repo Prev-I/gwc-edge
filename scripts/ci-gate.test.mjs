@@ -1,19 +1,28 @@
 // Tests for ci-gate.mjs, with the GitHub API mocked: `node --test scripts/*.test.mjs`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { gate } from "./ci-gate.mjs";
+import { compareVersions, decide, gate, onFirstParentPath, parseRelease, workspaceVersion } from "./ci-gate.mjs";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const SHA = "1".repeat(40);
-const OLD = "2".repeat(40);
 const MAIN = "refs/heads/main";
+const TAG = "v1.2.3";
+const sha = (n) => n.toString(16).padStart(40, "0");
+const COMMIT = sha(0x1111);
+const TAG_OBJECT = sha(0x3333);
+const TIP = sha(0x4444);
+const ROOT = sha(0x5555);
+const OTHER = sha(0x6666);
+const BRANCH = sha(0x7777);
+const MERGE = sha(0x8888);
 
-const run = (over) => ({
-  head_sha: SHA,
-  head_branch: "main",
+const cargo = (version = "1.2.3") => `[workspace]\nresolver = "3"\n\n[workspace.package]\nversion = "${version}"\nedition = "2024"\n`;
+const file = (text) => ({ type: "file", encoding: "base64", content: Buffer.from(text).toString("base64") });
+const ciRun = (over) => ({
+  head_sha: COMMIT,
+  head_branch: TAG,
   event: "push",
   status: "completed",
   conclusion: "success",
@@ -21,182 +30,545 @@ const run = (over) => ({
   run_attempt: 1,
   ...over,
 });
+const commit = (id, ...parents) => ({ sha: id, parents: parents.map((p) => ({ sha: p })) });
 
-/** The one runs query the gate may make: this commit, on main, every event. */
-const runsPath = (sha) =>
-  `repos/o/r/actions/workflows/ci.yml/runs?head_sha=${sha}&branch=main&per_page=100`;
+/** The API paths the gate may use. Anything else is a failed test. */
+const path = {
+  ref: (t) => `repos/o/r/git/ref/tags/${t}`,
+  tagObject: (id) => `repos/o/r/git/tags/${id}`,
+  tip: "repos/o/r/commits/main",
+  commits: (tip, n) => `repos/o/r/commits?sha=${tip}&per_page=100&page=${n}`,
+  cargo: (id) => `repos/o/r/contents/Cargo.toml?ref=${id}`,
+  runs: (id) => `repos/o/r/actions/workflows/ci.yml/runs?head_sha=${id}&per_page=100`,
+  tags: (n) => `repos/o/r/tags?per_page=100&page=${n}`,
+};
 
-/** A fake `gh api`: main's tip and the CI runs of the commit being checked. */
-const api = ({ tip = SHA, runs = [run()], fail = false, sha }) =>
-  async (path) => {
-    if (fail) throw new Error("HTTP 502");
-    if (path === "repos/o/r/commits/main") return { sha: tip };
-    // Exactly this query: no event filter (manual runs would be lost), and
-    // still scoped to the commit and to main.
-    if (path === runsPath(sha)) return { workflow_runs: runs };
-    throw new Error(`unexpected path ${path}`);
-  };
+/** `list` split into API pages of 100, with the empty page that ends an exact multiple. */
+const pages = (list, route, set) => {
+  for (let n = 1; n <= Math.floor(list.length / 100) + 1; n += 1) {
+    set(route(n), list.slice((n - 1) * 100, n * 100));
+  }
+};
 
-const check = (opts, ref = MAIN, sha = SHA) =>
-  gate({ sha, ref, repo: "o/r", api: api({ ...opts, sha }) });
+/**
+ * The repository as the API shows it, a Map of path to reply (null: 404). The
+ * defaults are a valid release: annotated v1.2.3 on COMMIT, main's tip a child
+ * of it, Cargo.toml saying 1.2.3, green CI from the tag's push, v1.2.3 the
+ * only tag. Each option replaces one reply.
+ */
+function world(o = {}) {
+  const tag = o.tag ?? TAG;
+  const id = o.commit ?? COMMIT;
+  const routes = new Map();
+  const set = (p, v) => routes.set(p, v);
+  set(path.ref(tag), o.tagRef === undefined ? { ref: `refs/tags/${tag}`, object: { type: "tag", sha: TAG_OBJECT } } : o.tagRef);
+  set(
+    path.tagObject(TAG_OBJECT),
+    o.tagObject === undefined ? { tag, object: { type: "commit", sha: id } } : o.tagObject,
+  );
+  set(path.tip, { sha: o.tip ?? TIP });
+  const history = o.history ?? [commit(TIP, COMMIT), commit(COMMIT, ROOT), commit(ROOT)];
+  pages(history, (n) => path.commits(o.tip ?? TIP, n), set);
+  set(path.cargo(id), o.cargo === undefined ? file(cargo(tag.slice(1))) : o.cargo);
+  set(path.runs(id), { workflow_runs: o.runs ?? [ciRun({ head_branch: tag })] });
+  pages((o.tags ?? [tag]).map((name) => ({ name })), path.tags, set);
+  return routes;
+}
 
-test("green CI on the exact tip of main deploys", async () => {
-  const r = await check({});
-  assert.equal(r.deploy, true);
-  assert.equal(r.fail, false);
+/** A fake `gh api` over `routes`, recording the paths asked for. */
+const fakeApi = (routes, calls) => async (p) => {
+  calls.push(p);
+  const v = routes.get(p);
+  if (v === undefined) throw new Error(`unexpected path ${p}`);
+  if (v instanceof Error) throw v;
+  return v;
+};
+
+const automatic = { event: "workflow_run", ref: MAIN, repo: "o/r", tag: TAG, trigger: { event: "push", sha: COMMIT, repo: "o/r" } };
+const manual = { event: "workflow_dispatch", ref: MAIN, repo: "o/r", tag: TAG, rollback: false };
+
+/** Run the gate; `inputs` replaces the workflow's own facts, `o` the repository's. */
+async function run(o = {}, inputs = automatic) {
+  const calls = [];
+  const routes = o instanceof Map ? o : world(o);
+  const result = await gate({ ...inputs, api: fakeApi(routes, calls) });
+  return { ...result, calls };
+}
+const refused = (r, reason) => {
+  assert.equal(r.deploy, false, r.reason);
+  if (reason) assert.match(r.reason, reason);
+};
+
+// The deploying cases.
+
+test("a valid release tag with green CI on its commit deploys that commit", async () => {
+  const r = await run();
+  assert.equal(r.deploy, true, r.reason);
+  assert.deepEqual([r.tag, r.sha], [TAG, COMMIT]);
 });
 
-test("failed, cancelled or still-running CI refuses", async () => {
+test("a run started by hand deploys the same", async () => {
+  const r = await run({}, manual);
+  assert.equal(r.deploy, true, r.reason);
+  assert.equal(r.sha, COMMIT);
+});
+
+// Where and how the workflow runs.
+
+test("a run started by hand from a ref other than main refuses, before calling the API", async () => {
+  for (const ref of ["refs/heads/feature", "refs/tags/v1.2.3", "refs/pull/1/merge", undefined]) {
+    const r = await run({}, { ...manual, ref });
+    refused(r, /only main's workflow deploys/);
+    assert.deepEqual(r.calls, [], String(ref));
+  }
+});
+
+test("events other than a CI run or a run started by hand refuse", async () => {
+  for (const event of ["pull_request", "push", "schedule", "repository_dispatch", undefined]) {
+    const r = await run({}, { ...manual, event });
+    refused(r, /does not deploy/);
+    assert.deepEqual(r.calls, [], String(event));
+  }
+});
+
+test("a CI run of a pull_request event refuses, whatever its branch is called", async () => {
+  for (const event of ["pull_request", "pull_request_target", "schedule", "merge_group", undefined]) {
+    const r = await run({}, { ...automatic, trigger: { event, sha: COMMIT, repo: "o/r" } });
+    refused(r, /does not deploy/);
+    assert.deepEqual(r.calls, [], String(event));
+  }
+});
+
+test("a CI run from another repository refuses", async () => {
+  for (const repo of ["x/r", "O/R", undefined, ""]) {
+    const r = await run({}, { ...automatic, trigger: { event: "push", sha: COMMIT, repo } });
+    refused(r, /belongs to/);
+    assert.deepEqual(r.calls, [], String(repo));
+  }
+});
+
+// 1. The tag name.
+
+test("a tag name outside vMAJOR.MINOR.PATCH refuses, before calling the API", async () => {
+  const names = [
+    "", undefined, null, "main", "1.2.3", "V1.2.3", "v1.2", "v1.2.3.4", "v1.2.3-rc.1", "v1.2.3+build",
+    "v01.2.3", "v1.02.3", "v1.2.03", "v-1.2.3", "v1.2.x", "v1.2.3\n", " v1.2.3", "v1.2.3 ", "refs/tags/v1.2.3",
+    "../v1.2.3", "v1.2.3/../x", "v1.2.3;id", "v٣.2.3",
+  ];
+  for (const tag of names) {
+    for (const inputs of [automatic, manual]) {
+      const r = await run({}, { ...inputs, tag });
+      refused(r, /not a release tag name/);
+      assert.deepEqual(r.calls, [], JSON.stringify(tag));
+    }
+  }
+});
+
+test("components are decimal numbers of any size", () => {
+  assert.deepEqual(parseRelease("v0.0.0"), [0n, 0n, 0n]);
+  assert.deepEqual(parseRelease("v10.200.30000000000000000000"), [10n, 200n, 30000000000000000000n]);
+  assert.equal(parseRelease("v1.2"), null);
+});
+
+// 2. The tag object.
+
+test("an absent or deleted tag refuses", async () => {
+  refused(await run({ tagRef: null }), /does not exist/);
+  refused(await run({ tagRef: null }, manual), /does not exist/);
+});
+
+test("a ref the API names differently refuses", async () => {
+  refused(await run({ tagRef: { ref: "refs/tags/v1.2.30", object: { type: "tag", sha: TAG_OBJECT } } }), /does not exist/);
+});
+
+test("a lightweight tag refuses", async () => {
+  const r = await run({ tagRef: { ref: `refs/tags/${TAG}`, object: { type: "commit", sha: COMMIT } } });
+  refused(r, /not an annotated tag/);
+  assert.equal(r.calls.includes(path.tagObject(COMMIT)), false);
+});
+
+test("a tag of a tag, of a tree or of a blob refuses", async () => {
+  for (const type of ["tag", "tree", "blob"]) {
+    const r = await run({ tagObject: { tag: TAG, object: { type, sha: COMMIT } } });
+    refused(r, /not directly at a commit/);
+    assert.equal(r.calls.some((p) => p.includes("/commits")), false, type);
+  }
+});
+
+test("a tag object that names another tag refuses", async () => {
+  refused(await run({ tagObject: { tag: "v1.2.4", object: { type: "commit", sha: COMMIT } } }), /does not name it/);
+  refused(await run({ tagObject: null }), /does not name it/);
+});
+
+test("a tag on a malformed SHA refuses", async () => {
+  for (const bad of ["main", "", "A".repeat(40), COMMIT.slice(1)]) {
+    const r = await run({ tagObject: { tag: TAG, object: { type: "commit", sha: bad } } });
+    refused(r, /not a commit SHA/);
+  }
+});
+
+// 3. The commit of the CI run that started the deploy.
+
+test("a tag whose commit differs from the CI run's refuses, a run started by hand has none to compare", async () => {
+  refused(await run({}, { ...automatic, trigger: { event: "push", sha: OTHER, repo: "o/r" } }), /tested/);
+  refused(await run({}, { ...automatic, trigger: { event: "push", sha: undefined, repo: "o/r" } }), /tested/);
+  assert.equal((await run({}, manual)).deploy, true);
+});
+
+// 4. main's first-parent history.
+
+test("a tag on an unmerged commit refuses", async () => {
+  const r = await run({ history: [commit(TIP, ROOT), commit(ROOT)] });
+  refused(r, /not on main's first-parent history/);
+});
+
+test("a tag on a merged branch's own commit refuses, one on the merge commit or its first parent deploys", async () => {
+  // MERGE merges BRANCH into main: BRANCH is reachable from main, not on its first-parent path.
+  const history = [commit(TIP, MERGE), commit(MERGE, COMMIT, BRANCH), commit(BRANCH, ROOT), commit(COMMIT, ROOT), commit(ROOT)];
+  refused(await run({ history, commit: BRANCH, cargo: file(cargo()) }, { ...automatic, trigger: { event: "push", sha: BRANCH, repo: "o/r" } }), /not on main's first-parent/);
+  refused(await run({ history, commit: BRANCH, cargo: file(cargo()), runs: [ciRun({ head_sha: BRANCH })] }, manual), /not on main's first-parent/);
+  assert.equal((await run({ history })).deploy, true);
+  const onMerge = { history, commit: MERGE, runs: [ciRun({ head_sha: MERGE })] };
+  assert.equal((await run(onMerge, { ...automatic, trigger: { event: "push", sha: MERGE, repo: "o/r" } })).deploy, true);
+});
+
+test("the walk reads pages of 100 from main's tip, as many as it needs, and no more than ten", async () => {
+  const chain = (n) => Array.from({ length: n }, (_, i) => commit(sha(0x10000 + n - i), sha(0x10000 + n - i - 1)));
+  const history = chain(1500);
+  const at = (depth) => history[depth].sha;
+  const tip = at(0);
+  const base = { history, tip, tags: [TAG] };
+
+  // Commit number 220 sits on page 3.
+  let r = await run({ ...base, commit: at(220), runs: [ciRun({ head_sha: at(220) })], cargo: file(cargo()) }, manual);
+  assert.equal(r.deploy, true, r.reason);
+  assert.deepEqual(r.calls.filter((p) => p.includes("/commits?")), [1, 2, 3].map((n) => path.commits(tip, n)));
+
+  // The 1,000th commit counted from the tip is the last one that counts.
+  r = await run({ ...base, commit: at(999), runs: [ciRun({ head_sha: at(999) })] }, manual);
+  assert.equal(r.deploy, true, r.reason);
+  r = await run({ ...base, commit: at(1000), runs: [ciRun({ head_sha: at(1000) })] }, manual);
+  refused(r, /not on main's first-parent/);
+  assert.equal(r.calls.filter((p) => p.includes("/commits?")).length, 10);
+});
+
+test("a history shorter than the walk ends it without asking for more", async () => {
+  const r = await run({ history: [commit(TIP, ROOT), commit(ROOT)], commit: OTHER, runs: [ciRun({ head_sha: OTHER })] }, manual);
+  refused(r, /not on main's first-parent/);
+  assert.equal(r.calls.filter((p) => p.includes("/commits?")).length, 1);
+});
+
+test("onFirstParentPath follows first parents only", () => {
+  const parents = new Map([["c", "b"], ["b", "a"], ["a", null]]);
+  assert.equal(onFirstParentPath("c", parents, "a"), true);
+  assert.equal(onFirstParentPath("c", parents, "z"), false);
+  assert.equal(onFirstParentPath("c", parents, "a", 2), false);
+  assert.equal(onFirstParentPath("c", parents, "a", 3), true);
+  assert.equal(onFirstParentPath("c", new Map(), "b"), false);
+});
+
+// 5. Cargo.toml.
+
+test("a version mismatch refuses, whichever way", async () => {
+  for (const version of ["1.2.2", "1.2.4", "1.2.30", "0.1.2.3", "v1.2.3"]) {
+    refused(await run({ cargo: file(cargo(version)) }), /workspace version|can read/);
+  }
+});
+
+test("a missing, unreadable or oversized Cargo.toml refuses", async () => {
+  refused(await run({ cargo: null }), /can read/);
+  refused(await run({ cargo: { type: "file", encoding: "none", content: "" } }), /can read/);
+  refused(await run({ cargo: file("") }), /can read/);
+});
+
+test("the Cargo.toml reader takes one plain version key and nothing it does not recognise", () => {
+  const ok = [
+    ['[workspace.package]\nversion = "1.2.3"\n', "1.2.3"],
+    ['[workspace]\nmembers = ["a"]\n\n[workspace.package]\nedition = "2024"\nversion="0.10.0" # release\n\n[workspace.dependencies]\nversion = "9.9.9"\n', "0.10.0"],
+    ['[package]\nversion = "5.0.0"\n[workspace.package]\r\nversion = "1.2.3"\r\n', "1.2.3"],
+  ];
+  for (const [text, want] of ok) assert.equal(workspaceVersion(text), want, text);
+  const bad = [
+    ["", null],
+    ['[package]\nversion = "1.2.3"\n', "no workspace.package table"],
+    ['[workspace.package]\nedition = "2024"\n', "no version key"],
+    ['[workspace.package]\nversion.workspace = true\n', "inherited"],
+    ['[workspace.package]\nversion = { workspace = true }\n', "inline table"],
+    ["[workspace.package]\nversion = '1.2.3'\n", "single quotes"],
+    ['[workspace.package]\nversion = "1.2.3-rc.1"\n', "pre-release"],
+    ['[workspace.package]\nversion = "1.2"\n', "two components"],
+    ['[workspace.package]\nversion = "01.2.3"\n', "leading zero"],
+    ['[workspace.package]\nversion = "1.2.3" trailing\n', "trailing text"],
+    ['[workspace.package]\nversion = "1.2.3"\nversion = "1.2.4"\n', "twice"],
+    ['[workspace.package]\nversion = "1.2.3"\n[workspace.package]\nversion = "1.2.3"\n', "table twice"],
+    ['[workspace.package]\nedition = "2024"\n[workspace.package]\nversion = "1.2.3"\n', "table twice, version once"],
+    ['[workspace.package]\nversion = "1.2.3"\n  [workspace.package.extra]\nx = 1\n[ workspace.package ]\n', "a header it cannot read"],
+    ['[workspace.package]\nversion = "1.2.3"\nnotes = """\n[x]\n"""\n', "multi-line string"],
+    ['[workspace.package]\nversion = "1.2.3"\nmembers = [\n  [1],\n]\n', "an array line that looks like a header"],
+    ['[workspace]\nmembers = [\n]\nworkspace.package.version = "1.2.3"\n', "dotted key"],
+    ['[[workspace.package]]\nversion = "1.2.3"\n', "array of tables"],
+    ['[workspace.packages]\nversion = "1.2.3"\n', "another table"],
+  ];
+  for (const [text, why] of bad) assert.equal(workspaceVersion(text), null, why ?? "empty");
+  assert.equal(workspaceVersion(undefined), null);
+});
+
+// 6. CI on that exact commit.
+
+test("CI that is missing, queued, running, failed or cancelled refuses at once", async () => {
+  refused(await run({ runs: [] }), /no CI run/);
   for (const over of [
     { conclusion: "failure" },
     { conclusion: "cancelled" },
+    { conclusion: "timed_out" },
+    { conclusion: "skipped" },
+    { conclusion: null },
     { status: "in_progress", conclusion: null },
     { status: "queued", conclusion: null },
+    { status: "waiting", conclusion: null },
+    { status: "in_progress", conclusion: "success" },
   ]) {
-    const r = await check({ runs: [run(over)] });
-    assert.deepEqual([r.deploy, r.fail], [false, true], JSON.stringify(over));
+    const r = await run({ runs: [ciRun(over)] });
+    refused(r, /CI on/);
   }
 });
 
-test("no CI run for the commit refuses", async () => {
-  const r = await check({ runs: [] });
-  assert.deepEqual([r.deploy, r.fail], [false, true]);
-  assert.match(r.reason, /no CI run/);
+test("the runs listed are those of the commit, with no branch or event filter", async () => {
+  const r = await run();
+  const asked = r.calls.filter((p) => p.includes("/actions/"));
+  assert.deepEqual(asked, [path.runs(COMMIT)]);
 });
 
-test("green CI for another commit, ref or event does not count", async () => {
+test("CI on the tag, on main, or started by hand on either counts", async () => {
+  const counted = [
+    ciRun({ head_branch: TAG, event: "push" }),
+    ciRun({ head_branch: TAG, event: "workflow_dispatch" }),
+    ciRun({ head_branch: "main", event: "push" }),
+    ciRun({ head_branch: "main", event: "workflow_dispatch" }),
+  ];
+  for (const one of counted) {
+    const r = await run({ runs: [one] });
+    assert.equal(r.deploy, true, JSON.stringify(one));
+  }
+});
+
+test("CI found only on a branch named like a release tag, or on another ref, does not count", async () => {
   for (const other of [
-    run({ head_sha: OLD }),
-    run({ head_branch: "feature" }),
-    run({ event: "pull_request" }),
+    ciRun({ head_branch: TAG, event: "pull_request" }),
+    ciRun({ head_branch: "v1.2.4", event: "push" }),
+    ciRun({ head_branch: "v1.2.4", event: "workflow_dispatch" }),
+    ciRun({ head_branch: "feature", event: "workflow_dispatch" }),
+    ciRun({ head_branch: "feature", event: "pull_request" }),
+    ciRun({ head_branch: "main", event: "pull_request" }),
+    ciRun({ head_branch: "main", event: "schedule" }),
+    ciRun({ head_branch: "main", event: "merge_group" }),
+    ciRun({ head_sha: OTHER }),
   ]) {
-    const r = await check({ runs: [other] });
-    assert.deepEqual([r.deploy, r.fail], [false, true], JSON.stringify(other));
+    refused(await run({ runs: [other] }), /no CI run/);
   }
 });
 
-test("green manual CI on the exact tip of main deploys", async () => {
-  const r = await check({ runs: [run({ event: "workflow_dispatch" })] });
-  assert.equal(r.deploy, true);
-  assert.equal(r.fail, false);
+test("the latest run decides: a failed re-run beats an earlier success, a later success a failure", async () => {
+  refused(await run({ runs: [ciRun({ run_number: 7, run_attempt: 1 }), ciRun({ run_number: 7, run_attempt: 2, conclusion: "failure" })] }), /concluded failure/);
+  assert.equal(
+    (await run({ runs: [ciRun({ run_number: 7, run_attempt: 1, conclusion: "failure" }), ciRun({ run_number: 7, run_attempt: 2 })] })).deploy,
+    true,
+  );
+  // Across the tag's run and main's: the highest run number counts.
+  refused(await run({ runs: [ciRun({ run_number: 7 }), ciRun({ run_number: 8, head_branch: "main", conclusion: "failure" })] }), /concluded failure/);
+  assert.equal(
+    (await run({ runs: [ciRun({ run_number: 7, head_branch: "main", conclusion: "failure" }), ciRun({ run_number: 8 })] })).deploy,
+    true,
+  );
+  // Listed in any order.
+  refused(await run({ runs: [ciRun({ run_number: 8, conclusion: "failure" }), ciRun({ run_number: 7 })] }), /concluded failure/);
 });
 
-test("manual CI on another branch does not count", async () => {
-  const r = await check({ runs: [run({ event: "workflow_dispatch", head_branch: "feature" })] });
-  assert.deepEqual([r.deploy, r.fail], [false, true]);
-  assert.match(r.reason, /no CI run/);
+// 7. The highest release tag.
+
+test("v1.10.0 is higher than v1.9.9, and the other way round refuses", async () => {
+  const both = ["v1.9.9", "v1.10.0"];
+  assert.equal((await run({ tag: "v1.10.0", tags: both }, { ...automatic, tag: "v1.10.0" })).deploy, true);
+  const r = await run({ tag: "v1.9.9", tags: both }, { ...automatic, tag: "v1.9.9" });
+  refused(r, /v1\.10\.0 is a higher release tag/);
 });
 
-test("CI from other events does not count", async () => {
-  for (const event of ["schedule", "repository_dispatch", "merge_group", "pull_request"]) {
-    const r = await check({ runs: [run({ event })] });
-    assert.deepEqual([r.deploy, r.fail], [false, true], event);
+test("components compare as numbers, however long", () => {
+  const v = parseRelease;
+  assert.ok(compareVersions(v("v1.10.0"), v("v1.9.9")) > 0);
+  assert.ok(compareVersions(v("v2.0.0"), v("v1.99.99")) > 0);
+  assert.ok(compareVersions(v("v0.0.10"), v("v0.0.9")) > 0);
+  assert.ok(compareVersions(v("v0.0.9007199254740993"), v("v0.0.9007199254740992")) > 0);
+  assert.equal(compareVersions(v("v1.2.3"), v("v1.2.3")), 0);
+});
+
+test("a higher tag on a later page of the tag list refuses, and every page is read", async () => {
+  const many = Array.from({ length: 230 }, (_, i) => `v0.${i}.0`);
+  const tags = [TAG, ...many.slice(0, 100), ...many.slice(100), "v1.2.4"];
+  const r = await run({ tags });
+  refused(r, /v1\.2\.4 is a higher release tag/);
+  assert.deepEqual(r.calls.filter((p) => p.includes("/tags?")), [1, 2, 3].map(path.tags));
+  // Without it, the same list lets the tag deploy.
+  assert.equal((await run({ tags: tags.slice(0, -1) })).deploy, true);
+});
+
+test("tag names outside the release grammar do not count", async () => {
+  const tags = [TAG, "v9.9.9-rc.1", "v10", "latest", "v01.0.0", "v2.0.0.0", "nightly-2026", "V9.0.0"];
+  assert.equal((await run({ tags })).deploy, true);
+});
+
+test("an older tag refuses without rollback, automatic or by hand", async () => {
+  const tags = [TAG, "v1.2.4"];
+  refused(await run({ tags }), /higher release tag/);
+  refused(await run({ tags }, manual), /higher release tag/);
+  refused(await run({ tags }, { ...manual, rollback: "true" }), /higher release tag/);
+});
+
+test("a rollback started by hand deploys an older tag, the CI run's own flag cannot", async () => {
+  const tags = [TAG, "v1.2.4"];
+  const r = await run({ tags }, { ...manual, rollback: true });
+  assert.equal(r.deploy, true, r.reason);
+  assert.match(r.reason, /rollback/);
+  refused(await run({ tags }, { ...automatic, rollback: true }), /higher release tag/);
+  // The highest tag deploys the same with the flag set, and says nothing of rollback.
+  const same = await run({}, { ...manual, rollback: true });
+  assert.equal(same.deploy, true);
+  assert.doesNotMatch(same.reason, /rollback/);
+});
+
+test("a historical tag deployed by hand needs rollback, and then the same conditions", async () => {
+  const old = { tag: "v0.6.1", commit: ROOT, history: [commit(TIP, COMMIT), commit(COMMIT, ROOT), commit(ROOT)], tags: ["v0.6.1", "v0.7.0"], runs: [ciRun({ head_sha: ROOT, head_branch: "main" })] };
+  const inputs = { ...manual, tag: "v0.6.1" };
+  refused(await run(old, inputs), /higher release tag/);
+  const r = await run(old, { ...inputs, rollback: true });
+  assert.equal(r.deploy, true, r.reason);
+  assert.deepEqual([r.tag, r.sha], ["v0.6.1", ROOT]);
+  refused(await run({ ...old, runs: [] }, { ...inputs, rollback: true }), /no CI run/);
+  refused(await run({ ...old, cargo: file(cargo("0.6.0")) }, { ...inputs, rollback: true }), /workspace version/);
+});
+
+test("a tag the tag list does not show refuses", async () => {
+  refused(await run({ tags: ["v1.0.0"] }), /missing from the tag list/);
+  refused(await run({ tags: [] }), /missing from the tag list/);
+});
+
+// The API.
+
+test("an API failure at any step refuses (fail closed)", async () => {
+  const w = world();
+  for (const p of w.keys()) {
+    const broken = new Map(w).set(p, new Error("HTTP 502"));
+    const r = await run(broken);
+    refused(r, /GitHub API unavailable/);
   }
 });
 
-test("the latest run decides across push and manual runs", async () => {
-  const r = await check({
-    runs: [run({ run_number: 7 }), run({ run_number: 8, event: "workflow_dispatch", conclusion: "failure" })],
-  });
-  assert.equal(r.fail, true);
-  const again = await check({
-    runs: [run({ run_number: 7, conclusion: "failure" }), run({ run_number: 8, event: "workflow_dispatch" })],
-  });
-  assert.equal(again.deploy, true);
-});
-
-test("the latest run decides: a later failed re-run beats an earlier success", async () => {
-  const r = await check({
-    runs: [run({ run_number: 7, run_attempt: 1 }), run({ run_number: 7, run_attempt: 2, conclusion: "failure" })],
-  });
-  assert.equal(r.fail, true);
-  const again = await check({
-    runs: [run({ run_number: 7, conclusion: "failure" }), run({ run_number: 8 })],
-  });
-  assert.equal(again.deploy, true);
-});
-
-test("a commit that is no longer main's tip is skipped, not deployed", async () => {
-  const r = await check({ tip: OLD });
-  assert.deepEqual([r.deploy, r.fail], [false, false]);
-});
-
-test("any ref but main refuses, before calling the API", async () => {
-  for (const ref of ["refs/heads/feature", "refs/tags/v0.1.0", "refs/pull/1/merge", undefined]) {
-    let calls = 0;
-    const r = await gate({
-      sha: SHA,
-      ref,
-      repo: "o/r",
-      // The gate catches a throwing API as "unavailable", so count calls
-      // instead: a refusal after calling it would also read [false, true].
-      api: async () => {
-        calls += 1;
-        return {};
-      },
-    });
-    assert.deepEqual([r.deploy, r.fail], [false, true], String(ref));
-    assert.equal(calls, 0, String(ref));
-    assert.match(r.reason, /only main deploys/, String(ref));
+test("a reply of the wrong shape refuses", async () => {
+  refused(await run({ tip: "main" }), /GitHub API unavailable/);
+  refused(await run({ history: [commit(TIP, COMMIT)].concat(null) }), /GitHub API unavailable/);
+  const w = world();
+  for (const [p, bad] of [
+    [path.runs(COMMIT), {}],
+    [path.tags(1), { name: TAG }],
+    [path.commits(TIP, 1), {}],
+    [path.tip, null],
+  ]) {
+    refused(await run(new Map(w).set(p, bad)), /GitHub API unavailable/);
   }
 });
 
-test("an API failure refuses (fail closed)", async () => {
-  const r = await check({ fail: true });
-  assert.deepEqual([r.deploy, r.fail], [false, true]);
-  assert.match(r.reason, /GitHub API unavailable/);
+test("every page of a runaway tag list is capped and refuses", async () => {
+  const routes = world();
+  const full = Array.from({ length: 100 }, (_, i) => ({ name: `v0.0.${i}` }));
+  for (let n = 1; n <= 101; n += 1) routes.set(path.tags(n), full);
+  refused(await run(routes), /more than \d+ pages of tags/);
 });
 
-test("a malformed SHA refuses", async () => {
-  const r = await check({}, MAIN, "main");
-  assert.equal(r.fail, true);
-});
-
-test("an unreadable tip refuses rather than skipping", async () => {
-  for (const tip of [null, "", "main"]) {
-    const r = await check({ tip });
-    assert.deepEqual([r.deploy, r.fail], [false, true], String(tip));
-  }
+test("decide asks for what it lacks and never decides from a missing fact", () => {
+  assert.deepEqual(decide(automatic), { need: "tagRef" });
+  assert.deepEqual(decide({ ...automatic, tagRef: { ref: `refs/tags/${TAG}`, object: { type: "tag", sha: TAG_OBJECT } } }), { need: "tagObject" });
+  const known = { ...automatic, tagRef: { ref: `refs/tags/${TAG}`, object: { type: "tag", sha: TAG_OBJECT } }, tagObject: { tag: TAG, object: { type: "commit", sha: COMMIT } } };
+  assert.deepEqual(decide(known), { need: "history" });
+  assert.deepEqual(decide({ ...known, history: true }), { need: "cargoToml" });
+  assert.deepEqual(decide({ ...known, history: true, cargoToml: cargo() }), { need: "runs" });
+  assert.deepEqual(decide({ ...known, history: true, cargoToml: cargo(), runs: [ciRun()] }), { need: "tags" });
+  const all = decide({ ...known, history: true, cargoToml: cargo(), runs: [ciRun()], tags: [TAG] });
+  assert.deepEqual([all.deploy, all.sha, all.tag], [true, COMMIT, TAG]);
 });
 
 // The CLI as the workflow runs it, with a fake `gh` first on PATH.
 
-function cli({ tip, conclusion, ghFails = false }) {
+function cli({ routes = world(), env = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ci-gate-"));
-  const runs = JSON.stringify({ workflow_runs: [run({ conclusion })] });
+  const table = join(dir, "routes.json");
+  writeFileSync(table, JSON.stringify(Object.fromEntries(routes)));
   writeFileSync(
     join(dir, "gh"),
-    ghFails
-      ? "#!/bin/sh\necho 'HTTP 403' >&2\nexit 1\n"
-      : `#!/bin/sh\ncase "$2" in\n  */commits/main) echo '{"sha":"${tip}"}' ;;\n  *) echo '${runs}' ;;\nesac\n`,
+    `#!${process.execPath}
+const routes = JSON.parse(require("node:fs").readFileSync(${JSON.stringify(table)}, "utf8"));
+const p = process.argv[3];
+if (!(p in routes)) { console.error("unexpected path " + p); process.exit(1); }
+if (routes[p] === null) { console.error("gh: Not Found (HTTP 404)"); process.exit(1); }
+if (routes[p].__fail) { console.error("gh: Bad Gateway (HTTP 502)"); process.exit(1); }
+console.log(JSON.stringify(routes[p]));
+`,
   );
   chmodSync(join(dir, "gh"), 0o755);
   const output = join(dir, "output");
   writeFileSync(output, "");
   let status = 0;
+  let stdout = "";
   try {
-    execFileSync(process.execPath, [new URL("./ci-gate.mjs", import.meta.url).pathname], {
+    stdout = execFileSync(process.execPath, [new URL("./ci-gate.mjs", import.meta.url).pathname], {
       env: {
         PATH: `${dir}:${process.env.PATH}`,
-        SHA,
+        GITHUB_EVENT_NAME: "workflow_run",
         GITHUB_REF: MAIN,
         GITHUB_REPOSITORY: "o/r",
+        TAG,
+        RUN_EVENT: "push",
+        RUN_SHA: COMMIT,
+        RUN_REPO: "o/r",
         GITHUB_OUTPUT: output,
+        ...env,
       },
       stdio: "pipe",
+      encoding: "utf8",
     });
   } catch (e) {
     status = e.status;
+    stdout = e.stdout;
   }
-  return { status, output: readFileSync(output, "utf8") };
+  return { status, output: readFileSync(output, "utf8"), stdout };
 }
 
-test("the CLI deploys, skips or fails with the right exit code and output", () => {
-  assert.deepEqual(cli({ tip: SHA, conclusion: "success" }), { status: 0, output: "deploy=true\n" });
-  assert.deepEqual(cli({ tip: OLD, conclusion: "success" }), { status: 0, output: "deploy=false\n" });
-  assert.deepEqual(cli({ tip: SHA, conclusion: "failure" }), { status: 1, output: "deploy=false\n" });
-  assert.deepEqual(cli({ tip: SHA, conclusion: "success", ghFails: true }), {
-    status: 1,
-    output: "deploy=false\n",
-  });
+test("the CLI deploys, or refuses, with the right exit code and output", () => {
+  const ok = cli();
+  assert.deepEqual([ok.status, ok.output], [0, `deploy=true\nsha=${COMMIT}\ntag=${TAG}\n`]);
+
+  const lower = cli({ routes: world({ tags: [TAG, "v1.2.4"] }) });
+  assert.deepEqual([lower.status, lower.output], [1, "deploy=false\n"]);
+  assert.match(lower.stdout, /^::error::Not deployed: v1\.2\.4 is a higher release tag/);
+
+  const rollback = cli({ routes: world({ tags: [TAG, "v1.2.4"] }), env: { GITHUB_EVENT_NAME: "workflow_dispatch", ROLLBACK: "true", RUN_EVENT: "", RUN_SHA: "", RUN_REPO: "" } });
+  assert.deepEqual([rollback.status, rollback.output], [0, `deploy=true\nsha=${COMMIT}\ntag=${TAG}\n`]);
+
+  const hand = cli({ env: { GITHUB_EVENT_NAME: "workflow_dispatch", ROLLBACK: "false" } });
+  assert.equal(hand.status, 0);
+  assert.equal(cli({ env: { RUN_SHA: OTHER } }).status, 1);
+  assert.equal(cli({ env: { TAG: "" } }).status, 1);
+  assert.equal(cli({ env: { GITHUB_REF: "refs/heads/feature" } }).status, 1);
+});
+
+test("the CLI treats a 404 as a missing tag and any other failure as an unavailable API", () => {
+  const gone = cli({ routes: world({ tagRef: null }) });
+  assert.deepEqual([gone.status, gone.output], [1, "deploy=false\n"]);
+  assert.match(gone.stdout, /does not exist/);
+  const routes = world();
+  routes.set(path.tip, { __fail: true });
+  const down = cli({ routes });
+  assert.deepEqual([down.status, down.output], [1, "deploy=false\n"]);
+  assert.match(down.stdout, /GitHub API unavailable/);
+  // A fake gh that knows no path at all.
+  assert.equal(cli({ routes: new Map() }).status, 1);
 });
