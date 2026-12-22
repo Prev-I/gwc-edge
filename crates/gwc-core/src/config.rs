@@ -278,8 +278,10 @@ mod tests {
 
     #[test]
     fn the_shipped_wrangler_configs_deny_crux_and_foxy() {
-        // Shareaza fails a whole reply on a host line whose vendor is Foxy, so
-        // the shipped configs deny it beside CRUX (ADR-0028, before G1 is on).
+        // FOXY is a second layer, denied beside CRUX before G1 is on
+        // (ADR-0028): is_quotable_vendor already blanks that vendor in a host
+        // line, and the handshake rejects a Foxy user agent. The denylist
+        // refuses a Foxy client's own requests.
         for cfg in [
             include_str!("../../../wrangler.jsonc"),
             include_str!("../../../wrangler.no-d1.jsonc"),
