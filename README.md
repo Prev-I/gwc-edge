@@ -52,7 +52,7 @@ repository and let the fork's GitHub Actions build, migrate, deploy and check
 it. You need a domain on Cloudflare (see [Deploying](#deploying) for why) and
 a GitHub account.
 
-1. **Fork** `Prev-I/gwc-edge`.
+1. **Fork** `gnutella2-community/gwc-edge`.
 2. **Enable workflows** in the fork's **Actions** tab. They do not run in a
    fork until you do.
 3. **Choose the canonical URL** ([step 1 of Deploying](#1-choose-the-canonical-url)).
@@ -130,7 +130,7 @@ This takes about 15 minutes on a free Cloudflare account. You need:
 - **This repository and the tools a deploy needs**, at their pinned versions:
 
   ```bash
-  git clone https://github.com/Prev-I/gwc-edge && cd gwc-edge
+  git clone https://github.com/gnutella2-community/gwc-edge && cd gwc-edge
   mise trust && mise install rust@1.99.1 node npm:wrangler cargo:worker-build
   ```
 

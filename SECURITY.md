@@ -4,7 +4,7 @@
 
 Please report a vulnerability privately. Do not open an issue for it.
 
-1. Open the [Security tab](https://github.com/Prev-I/gwc-edge/security) of this repository.
+1. Open the [Security tab](https://github.com/gnutella2-community/gwc-edge/security) of this repository.
 2. Choose **Report a vulnerability**. This is GitHub's private vulnerability reporting.
 3. Describe what you found and how you found it.
 
