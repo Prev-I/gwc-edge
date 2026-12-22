@@ -1,0 +1,142 @@
+name: g1-guard
+
+# ADR-0028's hourly rule while G1 is on: project each daily account quota (D1
+# rows read, D1 rows written, Worker requests) through midnight UTC from
+# Cloudflare's GraphQL Analytics API, and switch G1 off by itself when a
+# projection reaches its quota minus the measured reserve (scripts/g1-guard.mjs,
+# docs/operations.md, "The G1 soak"). Switching off is a run of `deploy` from
+# main, for the highest release tag, with G1 off (ADR-0029). An issue labelled
+# g1-guard says so, and the run fails so that the owner gets mail.
+#
+# Runs only while the repository variable GWC_G1_DATABASE_ID is set, which is
+# what turns G1 on in `deploy`, and only from main. Configuration:
+#   secrets   CLOUDFLARE_ANALYTICS_TOKEN  an API token with Account, Account
+#             Analytics, Read and nothing else
+#             CLOUDFLARE_ACCOUNT_ID       the account whose quotas are read
+#             Repository secrets, not the `production` environment's: an hourly
+#             run must not leave a deployment record every hour, and this token
+#             cannot change anything.
+# The workflow token cannot change a repository variable, so the owner deletes
+# GWC_G1_DATABASE_ID by hand after a switch-off. Until then the next release
+# deploy turns G1 back on, and this guard keeps running every hour.
+#
+# Minute 12: the guard reads only complete hours, so the hour that ended 12
+# minutes ago has to be in the analytics (they trail real time by a few minutes;
+# inferred, not documented), and GitHub delays scheduled runs at the top of the
+# hour. GitHub disables scheduled workflows after 60 days without repository
+# activity, far beyond a soak of one week.
+
+on:
+  schedule:
+    - cron: "12 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # Starts `deploy` (gh workflow run).
+  actions: write
+  issues: write
+
+# One guard at a time. A run that waits behind another is replaced by the next.
+concurrency:
+  group: g1-guard
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    name: project the daily quotas
+    # The variable is what switches G1 on, so it is what switches this on. Only
+    # main's copy of the workflow and of the script: a branch run started by hand
+    # must not read the token.
+    if: vars.GWC_G1_DATABASE_ID != '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Where the script writes its Markdown report, in the workspace.
+      G1_GUARD_REPORT: g1-guard-report.md
+    steps:
+      - name: secrets set?
+        env:
+          CLOUDFLARE_ANALYTICS_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          missing=0
+          for name in CLOUDFLARE_ANALYTICS_TOKEN CLOUDFLARE_ACCOUNT_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::The repository secret $name is not set, so nothing watches the quotas while G1 is on (docs/operations.md, The G1 soak)."
+              missing=1
+            fi
+          done
+          exit "$missing"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runner's own Node is enough: core modules only, no install. The step
+      # fails, and decides nothing, when the analytics cannot be read.
+      - name: project the quotas
+        id: guard
+        env:
+          CLOUDFLARE_ANALYTICS_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/g1-guard.mjs
+      - if: steps.guard.outputs.switch_off != ''
+        name: summary
+        run: cat "$G1_GUARD_REPORT" >> "$GITHUB_STEP_SUMMARY"
+      # `deploy` accepts only the highest release tag without `rollback`. The
+      # script reads the names as the gate does.
+      - if: steps.guard.outputs.switch_off == 'true'
+        name: highest release tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -o pipefail
+          tag="$(gh api --paginate "repos/$GH_REPO/tags?per_page=100" --jq '.[].name' | node scripts/g1-guard.mjs highest-release)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - if: steps.guard.outputs.switch_off == 'true'
+        name: deploy with G1 off
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: gh workflow run deploy.yml --ref main -f tag="$TAG" -f g1_off=true
+      # One issue at a time, as prod-smoke does: later breaches comment on it.
+      - if: ${{ !cancelled() && steps.guard.outputs.switch_off == 'true' }}
+        name: open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          DISPATCH_OUTCOME: ${{ steps.dispatch.outcome }}
+        run: |
+          if [ "$DISPATCH_OUTCOME" = "success" ]; then
+            state="$(printf 'The guard started `deploy` from main with tag `%s` and `g1_off`. G1 is off only once that run has succeeded (Actions, deploy). If it fails or the gate refuses it, G1 is still on, and the next hourly run asks again while a projection stays over its limit.' "$TAG")"
+          else
+            state="$(printf '**The deploy could not be started** (step outcome: %s), so G1 is still on. Start `deploy` by hand now, from main, with the highest release tag and `g1_off` set.' "${DISPATCH_OUTCOME:-skipped}")"
+          fi
+          {
+            printf 'The hourly G1 guard (ADR-0028) projected a daily account quota past its limit: %s\n\n' "$RUN_URL"
+            cat "$G1_GUARD_REPORT"
+            printf '\n%s\n\n' "$state"
+            printf '%s\n' \
+              'The owner now:' \
+              '1. Checks that the deploy run succeeded and that G2 still passes the production smoke test.' \
+              '2. Deletes the repository variable `GWC_G1_DATABASE_ID` (Settings, Secrets and variables, Actions, Variables). The workflow token cannot. Until it is deleted, the next release deploy turns G1 back on, and this guard keeps running every hour.' \
+              '3. Closes this issue once the cause is understood (docs/operations.md, "The G1 soak").'
+          } > "$RUNNER_TEMP/issue.md"
+          gh label create g1-guard --color B60205 \
+            --description "G1 was switched off by the hourly quota guard" --force
+          open="$(gh issue list --label g1-guard --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body-file "$RUNNER_TEMP/issue.md"
+          else
+            gh issue create --label g1-guard --title "G1 was switched off by the quota guard" --body-file "$RUNNER_TEMP/issue.md"
+          fi
+      - if: ${{ !cancelled() && steps.guard.outputs.switch_off == 'true' }}
+        name: fail the run, so that the owner gets mail
+        run: |
+          echo "::error::A daily quota is projected to run out, so G1 was asked to switch off. See the open issue labelled g1-guard."
+          exit 1
