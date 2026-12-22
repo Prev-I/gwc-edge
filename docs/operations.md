@@ -454,6 +454,354 @@ namespaces are production's ids plus 100 (4901 to 4903), so run one instance
 at a time. The instance's peers and caches are real hosts unless the drill
 points it at controlled ones.
 
+### Running the abuse drill
+
+`scripts/g1-drill.mjs` runs the cases of ADR-0028's gate 2 against a deployed
+test instance. For each operation it records the rows D1 itself reported to
+the deployed Worker, statement by statement, beside the local figure and the
+ADR's allowance. Once per run it reconciles Cloudflare's hourly totals with
+the sum of every statement it saw. It needs the instance deployed with
+`GWC_METER=1` and `GWC_G1_DATABASE_ID` (a drill needs G1), wrangler and cargo
+from mise, `GWC_PRODUCTION_URL`, an IPv4 connection, and a local resolver that
+already resolves the instance's host: the drill sends no request to a name it
+cannot resolve and has no connection override.
+
+```bash
+GWC_INSTANCE=drill GWC_METER=1 GWC_CANONICAL_URL=http://drill.<zone>/ \
+  GWC_PRODUCTION_URL=<production's canonical URL> \
+  GWC_G1_DATABASE_ID=<id of gwc-edge-drill-g1> scripts/deploy.sh        # the meter entry
+node scripts/g1-drill.mjs --list
+GWC_INSTANCE=drill node scripts/g1-drill.mjs --dry-run                  # plan only: no tool, no file
+GWC_INSTANCE=drill GWC_PRODUCTION_URL=<production's URL> \
+  node scripts/g1-drill.mjs --report-dir <new directory, git-ignored or outside any work tree> \
+  [--billing-lag 8] [--stable-wait 5]      # --stable-wait is 1 to 1440 (minutes), --billing-lag 0 to 1440
+```
+
+Cases run in the order of `--list` whatever order is named, and can be named
+to rerun one in a new report directory. `billing` runs before `switch-off`,
+which runs only when named, last, and leaves the instance without G1 and
+without the meter entry: **run billing first.** `billing --report-dir <the
+run's directory>` reruns it later (each attempt writes its own
+`billing-<time>` files); it, like `switch-off`, refuses a directory whose run
+was another target (instance, databases, deployed commit or meter entry).
+`switch-off` also refuses unless billing has a PASS for the directory, or
+`--force-switch-off` says the owner accepts that. `--operator-ip` replaces the
+discovery below and must match what the Worker sees. After the drill, tear
+the instance down with `scripts/teardown.sh drill`.
+
+- **The meter entry.** `GWC_METER=1 scripts/deploy.sh` (an instance only: the
+  script refuses it without `GWC_INSTANCE`, and any value but 1, before the
+  first wrangler call) deploys `scripts/g1-meter-worker.mjs` as the entry
+  around the same wasm. For each D1 statement of either binding it logs one
+  line with the binding, the SQL text with its placeholders and the rows read
+  and written from the statement's own meta, and one marker line per
+  invocation. It logs no bind value, request, header or address, honours no
+  header, changes no response and keeps no state, and a D1 method it does not
+  wrap throws. The render is the same as without it. The instance therefore
+  writes more log lines than ADR-0009's one per request: they count against
+  the Workers Logs reserve above. A run of the drill that reaches the
+  instance without the entry stops at the tail proof, which needs the marker.
+  The wrapper is `scripts/g1-meter-wrap.mjs` (unit-tested without the wasm):
+  `first(column)` throws on a missing column as D1 does; a result without
+  usable meta is returned unchanged and logged as a failed-meter line; a
+  rejected call is logged and its original error rethrown. The marker and
+  the meter lines are the only exception to the one-line rule, on a test
+  instance. The entry's identity is proven by that marker alone.
+- **Armed late.** The script holds the deploy lock first (a lock held by
+  another run makes it refuse at once, whatever the lock's age: the lock is
+  checkout-local), then proves the remote database ids, that the host
+  resolves, that the fixture names do not (A and AAAA), that the deployed
+  Worker's D1 bindings are exactly the instance's two databases (read from
+  Cloudflare's settings API with the same token as the billing, read-only,
+  before the first HTTP request), that the deployed code is this working
+  tree's, and that the tail sees the drill's own request, with the meter
+  marker, and is still healthy. The proof get may make the Worker write
+  (its own counters): the guarantee is about the drill's SQL, which runs
+  nothing before the arming. Only then does it arm, and it writes
+  to the G1 database only while armed: a failed preflight, however it fails,
+  runs no `d1 execute`. It disarms after the final verified scrub, before
+  releasing the lock. A final scrub that fails stops the run before the
+  window is closed, billing or switch-off. Every `d1 execute` must return one
+  successful result per statement sent, or the run stops with cleanup.
+- **Instance only.** The script requires `GWC_INSTANCE` and
+  `GWC_PRODUCTION_URL`, resolves every name through `render-config.mjs
+  names`, refuses production's names, its host (`canonicalHost` and
+  `checkInstanceHost`) and `refuse_name_override`'s variables, accepts only a
+  render with exactly the `DB` and `G1_DB` bindings, and checks that the
+  account's databases carry the render's ids. Every wrangler call (whoami
+  included) names the render by its absolute path, runs from the repository
+  root, passes `--env-file /dev/null`, and first checks the render's hash. The
+  script holds the deploy lock (`wrangler.deploy-<instance>.json.lock`) for
+  the whole run, so `deploy.sh` and `teardown.sh` refuse while it runs (they
+  do not wait). curl ignores its config file and any proxy. It also refuses a
+  Worker whose commit differs from this working tree in `crates/`,
+  `migrations/` or `Cargo.*` (`--allow-code-mismatch` overrides; switch-off
+  checks it too). The tail proves the host reaches the instance's Worker, and
+  the reconciliation below proves that the instance's G1 database receives
+  exactly the statements the Worker reported.
+- **The tail is mandatory.** Before any fixture is loaded, a get from the
+  drill must show up in `wrangler tail`; the operator's address is learned from
+  that event (in memory, never printed) unless `--operator-ip` gives it. Each
+  update carries a per-run nonce in its version, so its log line is matched by
+  nonce, client, network and kind (`update`, or `limited`, which is an error),
+  exactly once, from an invocation that did not fail. A tail that reconnects,
+  overflows, reports `overload`, fails to parse, delivers an event without a
+  usable time, or ends stops the run, after cleanup. The tail's failure is one
+  irreversible fact with its time (an `overload` notice is read from its nested
+  `event.type`): it is persisted, the window's reliability ends there and
+  billing is INCONCLUSIVE. The tail is stopped and drained before the
+  evidence is judged, once: the drill waits for the child's output to end
+  (not only its exit), and a timeout, or an event left half-read when the output
+  ends, is a reliability failure; what a stop the drill asked for cuts off is
+  not. A refusal or admission
+  passes only with the exact label of that line (outcome `ok`), the rows read
+  back by SQL, and the counters.
+- **No third party.** Filler hosts are in 198.18.0.0/15. Neighbour rows in
+  the operator's /24 (often an ISP's gateway) are seeded `verified` with a
+  `last_checked` in the year 2100 and a `last_seen` outside the snapshot's
+  window: they count for admission but the cron never dials them and no
+  hostfile lists them, even if a run is abandoned (the tests run the real queue
+  and snapshot statements over them, at clocks up to 70 years ahead; the
+  guarantee is finite and ends in 2100). Cache URLs are `nx<N>.` names under
+  the instance's own host, which the drill checks do not resolve before
+  seeding them. **No G1 servent may listen on
+  the operator's address during the drill**: a host the operator's address
+  registers (the admission cases) is deleted within seconds, but until then a
+  cron run would dial it.
+- **Cleanup always runs once armed.** Each case ends with a verified scrub of
+  the instance's G1 database (in `finally`, and on SIGINT, SIGTERM, SIGHUP or
+  exit), and the run starts and ends with one, which also recovers a crashed
+  run. A scrub is tried three times, then falls back to a narrow delete; one
+  that still fails prints a loud message naming `scripts/teardown.sh
+  <instance>` and the next G1 cron tick, and the run exits non-zero. Every
+  wrangler and git call runs under a timeout.
+- **Timing.** Updates go out at least 61 s apart (the update limiter). A case
+  whose state a cron run would consume (pending fillers, an admitted host)
+  starts when its updates, checks and cleanup fit in seconds before the next
+  tick, and the sensitive interval (which ends at the verified deletion of the
+  admitted host) is judged afterwards, on the final set of cron runs, by their
+  scheduled times in the tail. A run is matched to its nominal tick, the
+  ten-minute slot its scheduled time falls in: Cloudflare's `scheduledTime`
+  can trail the tick by seconds (46 s on the first live run). The drill runs
+  no SQL from just before a tick
+  until that run's summary is seen. A summary is complete when its event carries
+  the summary line with a usable duration and a verification result; an
+  invocation without it, a failure line or a reduced line clears nothing. One
+  deadline, five minutes after the tick, serves every wait (before SQL, after a
+  tick, for a case's cron run): a summary still missing then ends the run, even
+  if the next tick's run is seen, after the emergency cleanup, which never
+  waits and whose scheduling failure is raised again afterwards. The deadline
+  is judged on when the drill received the summary, not on the event's own
+  time: a summary received after it is as fatal as a missing one. Every G1
+  tick from the tail's proof to the disarming is required, in order, so
+  waiting for a later tick (or choosing one) never makes up for an earlier
+  one; the check runs before any ordinary SQL, in every wait and during the
+  opening hold (a miss ends the run). In the closing hold, after the final
+  cleanup, a miss is recorded as a reliability failure instead, so the
+  evidence is incomplete and billing is INCONCLUSIVE; the hold checks once
+  more after its last wait, so a delayed timer cannot step over the final
+  deadline, and the drained evidence is judged again up to the tail's stop
+  before the run is called complete. Both holds therefore need the summary of
+  every G1 tick within five minutes of it (about six ticks each): a tick that
+  Cloudflare skips or delays wastes the run, which ends in the opening hold and
+  is incomplete after the closing one. That is the fail-safe side, and the
+  owner should expect a rerun when it happens. There is no timeout path to
+  ordinary SQL. A drill `d1 execute`
+  that fails, returns the wrong number of results or reports a failed
+  statement ends the run too, after the call is recorded; the cleanup retries
+  are independent of it. An update that carries an address (`ip=`) leaves a row
+  a cron run would dial, so it goes out only with 120 s before the next tick
+  (the worst cleanup that waits for the tick lead takes about 107 s, for one
+  call between the update and the deletion: a sensitive case makes exactly one,
+  reading back and deleting together). An update with only a URL leaves no such
+  row and does not wait for the tick. The time a call takes (20 s) is an
+  assumption: a call that overruns it is caught afterwards, by the check that no
+  run overlapped the sensitive interval.
+  The reconciliation window is anchored to the cases: it opens at a quiet hour
+  boundary after the arming and the start scrub (the one call the drill makes
+  before the window, ending at least two quiet minutes before it) and before
+  the first case (about two quiet minutes after it); all cases and the final
+  cleanup run inside it, and it closes at the first hour boundary at least two
+  minutes
+  after the last operation, with the tail held through it. Every measured
+  operation and every `d1 execute` of the drill after the start scrub must lie
+  inside hours the window reconciles, or the result is INCONCLUSIVE. The start
+  scrub is the one exception: it ends at least two quiet minutes before the
+  window opens, and the tail does not see it. A `limited` reply is an
+  error, not a result. A full drill takes between 2.5 and 4.5 hours, mostly
+  waiting for the two boundaries.
+- **The lost race** cannot be produced from one address (limiters, and
+  `CF-Connecting-IP` must equal `ip=`); the case says so and points to the
+  local test in `scripts/integration.sh`, which covers it. It is not measured
+  live.
+- **Eviction statement.** Its text comes from `store.rs` through an ignored
+  test (`emit_g1_statements_for_the_drill`), so `EXPLAIN QUERY PLAN` and the
+  per-operation match use the code's own statement. The plan must show the
+  range search of the primary key, as the local test asserts.
+- **Per operation.** From the tail, the drill lists the statements the deployed
+  Worker ran for each update (leaving out the sampled request counter, which
+  runs after the response, as the local figure does) with the rows D1 reported
+  for each, and for each cron run the eviction statement. The statement list
+  must equal the local one; a refusal must have written nothing and an
+  admission something, and each insert or update of an admission must report a
+  written row itself (a measurement that moves the writes elsewhere is a FAIL);
+  a missing or non-integer figure is INCONCLUSIVE.
+  Each statement is judged on its own against the local figure (binding,
+  shape, multiplicity, rows read, rows written); an operation whose request
+  line lacks the fetch marker, the expected label or the cron's one eviction
+  statement, that carries a malformed or rejected meter line, or that ran a
+  statement of the other binding the local figure does not hold, is
+  INCONCLUSIVE and makes its case INCONCLUSIVE. The recount after the cap (the
+  three reconcile statements, from `store.rs`, which must be exactly three
+  distinct shapes) is judged against its local figure; without them, without a
+  local figure, or with statements that are not the local ones, it is
+  INCONCLUSIVE, never recorded.
+  The reconcile statement for `hubs_live`, whose repair the case reads back by
+  SQL, must report written rows (a FAIL if it reports none); the other two may
+  report none.
+  Outcomes: `PASS` (the local figure, within the allowance), `DIFFERS` (other
+  rows, within the allowance), `EXCEEDS` (over ADR-0028's allowance, or over
+  the local figure where the ADR gives none). `EXCEEDS` and `DIFFERS` are
+  recorded, not failures: the gate recomputes its estimates. Local figures are
+  measured on a local D1 with the drill's exact fixtures, through the same meter
+  entry, by `scripts/g1-drill-meter.mjs`, and committed in
+  `scripts/g1-drill-figures.json`; a test fails when a statement, the admission
+  source, the schema, the fixtures, the metering or the entry changed since.
+- **Reconciliation** (the `billing` step, once per run) asks Cloudflare's
+  GraphQL Analytics for `d1AnalyticsAdaptiveGroups` (fields from the API's own
+  schema), per UTC hour and database: rows read, rows written, and queries.
+  The window is the whole UTC hours of the run (above). Each hour is compared on
+  its
+  own, and observed and billed are persisted per hour, so a difference in one
+  hour never cancels another's. For the G1 database, exactly one analytics
+  group per hour must come back, and the billed totals must equal the sum of
+  the statements the drill saw: every invocation of the
+  instance's Worker (the drill's, anyone's: scanners reach a new host within
+  minutes, and their statements are counted but nothing else about them is
+  kept) and every `wrangler d1 execute` of the drill, from the meta D1 returned.
+  The statement count is the completeness check and has no tolerance. Equal is
+  `EXACT`; up to 1% off in rows is a pass with the delta shown; beyond keeps the
+  gate open until the
+  difference is explained (`OPEN`). The instance's other database is shown, not
+  gated. Anything missing makes it INCONCLUSIVE: a covered hour in which the
+  tail saw no invocation, or in which neither it nor the drill's own calls
+  show a statement on the G1 database (invocations of the G2 schedule do not
+  count), an observation that was
+  not finished (below), an invocation without the
+  meter marker, a statement without usable meta, a tail that was unreliable,
+  sampled analytics, a `sampleInterval` the schema offers but a reading
+  leaves out, a schema that cannot be read (an introspection error, a missing
+  type or field list), a figure that is not a non-negative integer, two readings
+  `--stable-wait` minutes (at least 1)
+  apart that differ (both are validated; they are asked again for up to 25
+  minutes), a missing or duplicate group, or a drill call outside the window.
+  The instance's other database failing to read, reading unstably or carrying
+  malformed meter lines is shown apart, marked `UNUSABLE` or `UNSTABLE` with
+  the stability and the count of malformed lines printed, and decides nothing.
+  Each query count (`readQueries`, `writeQueries`) is validated on its own
+  before they are added.
+
+  A schema that does not offer `sampleInterval` at all is the one permitted
+  case, and only after introspection has succeeded and shown the field is
+  absent: a schema that cannot be read is INCONCLUSIVE, with the error codes
+  only. Then no reading carries sampling metadata, and the report says so. It
+  is the owner's accepted evidence threshold, not a proof: the meter counts
+  every statement exactly, and an exact match of the statement count between
+  the meter and the analytics is what is accepted as showing the reading was
+  not sampled. A weighted sample could in principle reproduce an exact
+  aggregate, and the live dataset's sampling semantics have not been verified.
+  Where the schema does offer the field, every group of both readings must
+  carry 1. The report states the schema's offer and the validation of the two
+  readings on separate lines.
+  A third party's request that straddles a window boundary can still move the
+  count: rerun `billing` for the directory. Data lags by minutes:
+  `--billing-lag` (default 8) waits after the window. The hours that hold the
+  instance's deploy and migrations are outside the window, because the tail did
+  not see their SQL. "Billed" is what the account's D1 analytics count; the
+  drill shows that this equals the meta D1 returns for each statement, which is
+  what ADR-0028's allowances are written in. The token is
+  `CLOUDFLARE_API_TOKEN` or the OAuth one `wrangler login` left; it is never
+  printed.
+- **Output.** The report directory holds `observations.json` and `report.md`
+  (written once, never overwritten; the script refuses a directory that
+  already holds a run), `tail-<time>.ndjson` (the whitelisted fields of the
+  cron summary lines and the drill's own request lines, with their statements
+  by shape: no address, URL, client string, error text or location),
+  `billing-<stamp>.md` and `.json` per billing attempt, and
+  `switch-off-<stamp>.md`
+  and `tail-switch-<stamp>.ndjson` per attempt. A stamp is the time to the
+  millisecond and a random suffix, and the file is reserved before anything
+  runs, so attempts never overwrite each other. `observations.json` (version 7)
+  holds the window, the required G1 tick range with each tick's receipt time
+  (the drill's local clock, when the first valid summary arrived), per-hour
+  counts, the tail's reliability and `complete`,
+  which needs the closing hold to have run to its end (`holdDone`), the tail
+  proven before the first case, stopped at or after the window's close plus its
+  settle time and drained, no failure, and no signal (`interrupted`). A
+  reliability failure counts until the tail's output has really closed: after
+  the drill asks the tail to stop, the shutdown's own stderr is ignored: an
+  overload notice, invalid JSON, a missing timestamp, a reader failure or a
+  stderr line that says events were lost (overload, sampling, dropped events,
+  a reconnect, a lost connection) still fails it, and a child or stream error
+  is not a close. stderr is judged by line (`\r\n`, `\r` or `\n`), whatever
+  the chunks, by the rules of the time its text arrived: text received before
+  the stop keeps the strict rules even if its newline comes after, an
+  unterminated fragment is judged on every chunk (and at 64 KiB), and the tail
+  runs with `WRANGLER_LOG=warn`, because wrangler prints its JSON events
+  whatever the level while its reconnect warnings need `warn` or lower. What
+  the stop itself prints (a signal notice, a shutdown notice, `Tail closed`)
+  names no lost events, so after the stop only a line that does fails; this is
+  the expected list, not a separate rule. Before the stop every trouble word
+  (reconnect, connection lost, disconnect, websocket, closed, overload,
+  dropped, sampling, error, fail, warn) fails. A
+  measurement that is not complete exits non-zero even when `billing` is left
+  out. Billing reads the file from disk and writes the digest it judged;
+  `switch-off` accepts only the latest billing attempt, for these observations,
+  if it PASSED and the observations are version 7, complete and valid, judged
+  again under the current rules (the window's coverage, every required tick's
+  summary received in time and, for every hour, the tail's invocations and a
+  statement on the G1 database), so an earlier PASS recorded under older rules
+  authorises nothing. Cargo's output and
+  Cloudflare's error texts are never kept, only a category or an error code.
+  Every text masks addresses, ids and the instance's host and zone. The
+  directory is resolved to its real path and refused inside any git
+  work tree unless git ignores it there (the workspace's `untracked/` is
+  ignored). Other people's invocations are kept only as counts per hour.
+- **Switch-off** redeploys with `scripts/deploy.sh` without
+  `GWC_G1_DATABASE_ID` and without the meter (releasing the lock for it) and
+  times, from its start, until Cloudflare's schedule list for the Worker no
+  longer holds the G1 cron (the reply's shape is checked, the schedule must be
+  there before, the deploy must exit successfully and the schedule must still
+  be gone after). A fresh tail, started on the re-read render after the deploy,
+  must first show a correlated request of the drill (proving it is fresh), then
+  a G2 run (with its summary, verification not failed) at or after the next
+  `:x0` tick the G1 schedule would have fired beside, with no `cron_g1` run.
+  Two kinds of run are noted and not counted: a run of a tick before the
+  removal that Cloudflare dispatched late, and a stale trigger of the removed
+  schedule that the redeployed Worker refused (`cron_misconfigured`, logged
+  before any D1 call because the Worker has G1 off: no `G1=on`, no `G1_DB`).
+  On 2026-12-22 the schedule left the list 28 s after the redeploy started and
+  still fired once more, 108 s later, on the new version: G1's D1 cost ends
+  with the redeploy once runs already dispatched finish, not with the list.
+  The observation lasts through that G1 tick, its five-minute run span and the
+  settle time, even when the G2 evidence is in sooner. After the last API
+  call the fresh tail is stopped and drained, and then the schedules, the
+  tail's health and the absence of G1 are checked again (the proof invocation
+  must have succeeded without exceptions); a tail that reconnects or fails
+  makes the result INCONCLUSIVE.
+- **Tests.** The drill's tests are offline: the D1 executor, wrangler, curl,
+  the tail and the clock are fakes, the fixtures run on an in-memory SQLite
+  (`node:sqlite`, a SQLite build that may differ from D1's; the fixtures test
+  prints its `sqlite_version()` and runs cargo with `--offline`, so the crates
+  must be fetched first: CI runs `cargo fetch --locked`), and `wrangler` and
+  `curl` shims first on `PATH` (behind the fakes of the tests that replace it)
+  record any real call, through an environment variable, and exit 99; the
+  suite fails if one was ever called.
+- **Residuals, not closed by the drill.** Negative DNS is the local resolver's A
+  and AAAA answer, not an authoritative proof. Inbound traffic to the instance
+  cannot be restricted. A Custom Domain's ownership is shown only by the tail
+  proof and the bindings check. These stay the operator's judgment.
+
 ## Deploying safely
 
 `scripts/deploy.sh` applies the migrations, then deploys the Worker

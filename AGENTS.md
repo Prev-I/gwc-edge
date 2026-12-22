@@ -36,6 +36,13 @@ scripts/smoke.sh    wrangler dev + local D1 + /healthz and --prod checks (also r
 scripts/deploy.sh   render wrangler.deploy.json, migrate, deploy, smoke --prod (ADR-0015);
                     `GWC_INSTANCE=<name>` (with `GWC_PRODUCTION_URL`) deploys an isolated test
                     instance, rendered to wrangler.deploy-<name>.json (operations.md)
+scripts/g1-drill.mjs  ADR-0028's G1 abuse drill on a test instance, with its guard, fixtures, io, time, verdict,
+                    billing (hourly reconciliation) and cases modules, tests, and g1-drill-meter.mjs, which
+                    measures the local figures committed in g1-drill-figures.json (operations.md, "Running
+                    the abuse drill")
+scripts/g1-meter-worker.mjs  the meter-only entry `GWC_INSTANCE=<name> GWC_METER=1 scripts/deploy.sh` deploys
+                    on a test instance: it logs the rows D1 reports for each statement
+                    (its D1 wrapper is g1-meter-wrap.mjs)
 scripts/teardown.sh <instance>  deletes a test instance's Worker and D1 databases
 scripts/render-config.mjs  validates the deploy inputs, renders wrangler.deploy.json, and
                     derives every instance name (`instanceNames`); testdata/ holds the golden
@@ -84,7 +91,7 @@ cargo test --workspace
 cargo llvm-cov -p gwc-core --summary-only --fail-under-lines 90
 GWC_CANONICAL_URL=http://gwc.example.org/ scripts/deploy.sh --dry-run   # render + bundle, no upload (see below)
 scripts/wasm-size.sh                 # after a build: the module within its byte budget
-node --test 'scripts/*.test.mjs'
+node --test 'scripts/*.test.mjs'          # after cargo fetch --locked: the drill fixtures run cargo --offline
 rustfmt --check --edition 2024 fuzz/fuzz_targets/*.rs   # fuzz/ is outside the workspace
 scripts/fuzz.sh --replay             # every committed fuzz input once (CI); scripts/fuzz.sh 60 to fuzz
 wrangler d1 migrations apply DB --local   # local development only; the scripts below use their own state
@@ -117,7 +124,9 @@ every deploy.
   degrading (ADR-0030).
 - **Exactly one `console_log!` line per request** (`gwc_core::log::RequestLine`),
   on every path, and never the requester's IP. D1 errors add one error-level
-  line by statement name (ADR-0009).
+  line by statement name (ADR-0009). The one exception is the meter entry of a
+  test instance (`GWC_METER=1`, `docs/operations.md`), which adds a marker line
+  per invocation and one per D1 statement.
 
 - **Logic goes in `gwc-core`.** Anything testable without the Workers runtime
   (parsing, formatting, validation, handshake parsing, time math) belongs there,

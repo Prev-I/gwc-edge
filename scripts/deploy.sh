@@ -33,6 +33,11 @@
 #                               to verified caches (ADR-0021); default off
 #        CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
 #                               in CI; locally, `wrangler login` works too
+#        GWC_METER=1            test instance only (refused without GWC_INSTANCE, and
+#                               any other value): deploys scripts/g1-meter-worker.mjs
+#                               as the entry around the same wasm, so the Worker logs
+#                               the rows D1 reports for each statement (the abuse
+#                               drill, docs/operations.md). The render is unchanged
 #        GWC_SKIP_SMOKE=1       skip step 4
 set -euo pipefail
 
@@ -62,6 +67,19 @@ if [ -n "${GWC_INSTANCE+x}" ]; then
 elif [ -n "${GWC_PRODUCTION_URL+x}" ]; then
   echo "deploy: GWC_PRODUCTION_URL is set without GWC_INSTANCE; this would deploy production" >&2
   exit 2
+fi
+# The meter entry is for a test instance and is a fixed flag, never a path.
+meter=()
+if [ -n "${GWC_METER+x}" ]; then
+  if [ -z "$instance" ]; then
+    echo "deploy: GWC_METER is set without GWC_INSTANCE; the meter entry is for a test instance only" >&2
+    exit 2
+  fi
+  if [ "$GWC_METER" != 1 ]; then
+    echo "deploy: GWC_METER must be 1 (or unset)" >&2
+    exit 2
+  fi
+  meter=(scripts/g1-meter-worker.mjs)
 fi
 # Validate the name before it builds any path (the render file, the lock).
 if [ -n "$instance" ]; then
@@ -123,7 +141,7 @@ placeholder_g1=00000000-0000-0000-0000-000000000001
 
 if ((dry_run)); then
   render "$placeholder_db" "$placeholder_g1"
-  wrangler deploy --dry-run -c "$out" ${envf[@]+"${envf[@]}"} --outdir target/wrangler-dist
+  wrangler deploy ${meter[@]+"${meter[@]}"} --dry-run -c "$out" ${envf[@]+"${envf[@]}"} --outdir target/wrangler-dist
   echo "deploy: dry run ok ($out)"
   exit 0
 fi
@@ -178,7 +196,7 @@ if [ -n "${GWC_G1_DATABASE_ID:-}" ]; then
 fi
 
 # 3. The Worker, its cron trigger and its Custom Domain.
-wrangler deploy -c "$out" ${envf[@]+"${envf[@]}"}
+wrangler deploy ${meter[@]+"${meter[@]}"} -c "$out" ${envf[@]+"${envf[@]}"}
 
 # 4. As Shareaza sees it. A fresh Custom Domain can take a minute to answer.
 # Until the cron's first run (within 10 minutes of the first deploy, however

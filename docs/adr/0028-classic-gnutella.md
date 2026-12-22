@@ -7,6 +7,30 @@ released in 0.7.0 switched off. Switching G1 on follows
 Note, 2026-12-21: gate 2's test deployment is made and removed as the
 [runbook](../operations.md#test-deployment) describes. The decision is unchanged.
 
+Note, 2026-12-21: `scripts/g1-drill.mjs` runs gate 2's checks on that
+deployment ([runbook](../operations.md#running-the-abuse-drill)). The decision
+is unchanged. The drill reads what D1 reports for each statement (rows read and
+written, in the statement's own meta) through a meter-only entry, `GWC_METER=1`
+on a test instance, which logs one line per statement and one marker line per
+invocation beside ADR-0009's one request line and changes nothing else.
+"Billed" in the gates means those rows: once per run the drill checks that
+Cloudflare's hourly totals for the instance's G1 database equal their sum. The
+owner's decisions of 2026-12-21: the per-statement rows are the evidence
+(option B); an exact match passes, up to 1% off passes with the delta shown,
+and more keeps the gate open until explained; the lost race is covered by
+`scripts/integration.sh`, not measured live.
+
+Note, 2026-12-22: the first full drill ran on a test instance, its cases and
+billed hours from 09:00 to 11:00 UTC. Every case passed (the lost race skipped, as above). Each of the 17
+measured operations matched its local figure statement by statement and stayed
+within this record's figures. Cloudflare's hourly totals for the instance's G1
+database equalled the measured rows exactly: 472 statements, 9,745 rows read,
+1,046 written. In the switch-off rehearsal the G1 schedule left Cloudflare's
+list 28 s after the redeploy started and fired once more 108 s later. That run
+reached the redeployed Worker, which has G1 off, and stopped before any D1
+call: G1's D1 cost ends with the redeploy once runs already dispatched finish
+([runbook](../operations.md#running-the-abuse-drill)). The decision is unchanged.
+
 ## Isolation
 
 Give G1 its own D1 binding (`G1_DB`) with the same migrations. Use separate

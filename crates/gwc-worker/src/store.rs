@@ -300,6 +300,10 @@ impl CacheRow {
     }
 }
 
+/// The hubs a live snapshot lists: `?1` is `now - LIST_WINDOW`.
+const LIVE_HUBS_SQL: &str = "SELECT ip, port, last_seen, leaves, vendor, up_since, max_leaves FROM hubs \
+     WHERE status IN ('verified', 'alive_full') AND last_seen >= ?1";
+
 /// Build the hostfile snapshot from the live tables. Scans all hubs including
 /// dead rows (up to 1,500 G2 or 192 G1) and caches (50 G2 or 24 G1). Run by
 /// the cron, and by a get whose stored snapshot is missing, stale or
@@ -307,11 +311,8 @@ impl CacheRow {
 /// successful scan and once per `memo::ERROR_TTL` after a failed one.
 pub async fn live_snapshot(db: &D1Database, now: u64) -> Result<Snapshot> {
     let hubs = rows(
-        db.prepare(
-            "SELECT ip, port, last_seen, leaves, vendor, up_since, max_leaves FROM hubs \
-             WHERE status IN ('verified', 'alive_full') AND last_seen >= ?1",
-        )
-        .bind(&[num(now.saturating_sub(LIST_WINDOW))])?,
+        db.prepare(LIVE_HUBS_SQL)
+            .bind(&[num(now.saturating_sub(LIST_WINDOW))])?,
         "live_hubs",
         LiveHubRow::into_snap,
     )
@@ -833,6 +834,15 @@ pub async fn insert_cache(
 /// candidates: the 150 cap is theirs (ADR-0011).
 /// In G1 these same keys count active and new/returning slots, respectively.
 pub fn reconcile_counts(db: &D1Database, g1: bool) -> Vec<D1PreparedStatement> {
+    reconcile_sql(g1)
+        .iter()
+        .map(|sql| db.prepare(sql))
+        .collect()
+}
+
+/// The text of [`reconcile_counts`]' statements, so the abuse drill can name
+/// them without a copy that could drift.
+fn reconcile_sql(g1: bool) -> [String; 3] {
     let mut statements = gwc_core::update::reconcile_sql();
     if g1 {
         let reconcile = |key: &str, filter: &str| {
@@ -844,7 +854,7 @@ pub fn reconcile_counts(db: &D1Database, g1: bool) -> Vec<D1PreparedStatement> {
         statements[0] = reconcile("hubs_live", ACTIVE);
         statements[1] = reconcile("hubs_unverified", &format!("{ACTIVE} AND {PENDING}"));
     }
-    statements.iter().map(|sql| db.prepare(sql)).collect()
+    statements
 }
 
 // ------------------------------------------------------------- verifying cron
@@ -1310,7 +1320,7 @@ pub async fn apply_cron(db: &D1Database, now: u64, w: &CronWrites, g1: bool) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{ACTIVE, HUB_ACTIVE, history_sql, verdict_sql};
+    use super::{ACTIVE, HUB_ACTIVE, history_sql, queue_sql, verdict_sql};
 
     #[test]
     fn g2_verdict_statement_is_exactly_what_g2_has_always_run() {
@@ -1383,5 +1393,38 @@ mod tests {
         );
         assert!(evict.contains("- 128)"), "{evict}");
         assert!(evict.ends_with("LIMIT 100)"), "{evict}");
+    }
+
+    /// The statements `scripts/g1-drill.mjs` needs as text: it runs the eviction's
+    /// `EXPLAIN QUERY PLAN` on the deployed database, and names the billed
+    /// statements by them. They come from the functions the cron calls, so the
+    /// drill never holds a copy that can drift. Ignored by default: the script
+    /// runs it, naming the file in `G1_DRILL_SQL_OUT`.
+    #[test]
+    #[ignore = "run by scripts/g1-drill.mjs, which names the output file"]
+    fn emit_g1_statements_for_the_drill() {
+        let out =
+            std::env::var("G1_DRILL_SQL_OUT").expect("G1_DRILL_SQL_OUT names the output file");
+        let (purge, evict) = history_sql(true);
+        let (queue_hubs, queue_caches) = queue_sql(true);
+        let json = serde_json::json!({
+            "purge": purge,
+            "evict": evict,
+            "queue_hubs": queue_hubs,
+            "queue_caches": queue_caches,
+            "verdict": verdict_sql(true),
+            "live_hubs": super::LIVE_HUBS_SQL,
+            "list_window": gwc_core::snapshot::LIST_WINDOW,
+            // The admission path's shared statements (`gwc_core::update`):
+            // the drill's figures depend on them, so it fingerprints them.
+            "count_inserted_hub": gwc_core::update::COUNT_INSERTED_HUB,
+            "count_inserted_cache": gwc_core::update::COUNT_INSERTED_CACHE,
+            "uncount_requeued_candidate": gwc_core::update::UNCOUNT_REQUEUED_CANDIDATE,
+            "reconcile": gwc_core::update::reconcile_sql(),
+            // What the G1 cron's recount runs (`reconcile_counts`): the drill
+            // requires these statements in the run it judges.
+            "reconcile_g1": super::reconcile_sql(true),
+        });
+        std::fs::write(out, json.to_string()).expect("the output file is writable");
     }
 }
