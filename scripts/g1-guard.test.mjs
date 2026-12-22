@@ -2,10 +2,24 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { API_URL, LIMITS, buildRequest, check, decide, highestRelease, main, parseReply, report, windowFor } from "./g1-guard.mjs";
+import {
+  API_URL,
+  LIMITS,
+  TAG_WALK_LIMIT,
+  buildRequest,
+  check,
+  decide,
+  main,
+  parseReply,
+  pickTag,
+  rankReleases,
+  releaseTag,
+  report,
+  windowFor,
+} from "./g1-guard.mjs";
 
 const HOUR = 3_600_000;
 const DAY0 = Date.UTC(2026, 11, 22); // 2026-12-22 00:00 UTC, a Tuesday
@@ -142,6 +156,7 @@ test("a projection that reaches quota minus reserve switches G1 off, one below i
 
 test("each metric reads only its own usage", () => {
   const d = decide(at(12, 12), usage({ rowsWritten: { 11: 9_000 } }));
+  assert.deepEqual(d.metrics.map((m) => m.dataset), ["d1", "d1", "w"]);
   assert.deepEqual(d.metrics.map((m) => m.lastHour), [0, 9_000, 0]);
   assert.deepEqual(d.metrics.map((m) => m.over), [false, true, false]);
 });
@@ -336,19 +351,63 @@ test("main prints the report, and writes the decision and the report where the w
   assert.equal(readFileSync(out2, "utf8"), "switch_off=true\n");
 });
 
-test("main warns of a last hour without a row, and still decides", async () => {
+/** Run `main` at 14:12 against `body`, with an output file and a report file. */
+async function mainAt(body, now = at(14, 12)) {
+  const dir = mkdtempSync(join(tmpdir(), "g1-guard-"));
+  const env = { CLOUDFLARE_ANALYTICS_TOKEN: "tok-123", CLOUDFLARE_ACCOUNT_ID: "acct-456", GITHUB_OUTPUT: join(dir, "out"), G1_GUARD_REPORT: join(dir, "report.md") };
   const lines = [];
-  const code = await main({
-    env: { CLOUDFLARE_ANALYTICS_TOKEN: "t", CLOUDFLARE_ACCOUNT_ID: "a" },
-    now: at(14, 12),
-    fetchImpl: fetchOf(ok(reply({ d1: [row(5, { rowsRead: 1, rowsWritten: 1 })], w: [row(13, { requests: 1 })] }))).fetchImpl,
-    log: (l) => lines.push(l),
-  });
-  assert.equal(code, 0);
-  const warnings = lines.filter((l) => l.startsWith("::warning::"));
-  assert.equal(warnings.length, 2);
-  assert.match(warnings[0], /D1 rows read.*2026-12-22T13:00:00Z/);
-  assert.match(warnings[1], /D1 rows written/);
+  const code = await main({ env, now, fetchImpl: fetchOf(ok(body)).fetchImpl, log: (l) => lines.push(l) });
+  const read = (f) => { try { return readFileSync(f, "utf8"); } catch { return null; } };
+  return { code, lines, output: read(env.GITHUB_OUTPUT), report: read(env.G1_GUARD_REPORT) };
+}
+const annotations = (lines, kind) => lines.filter((l) => l.startsWith(`::${kind}::`));
+
+test("main warns of a request count without a row for the last hour, and still decides", async () => {
+  const r = await mainAt(reply({ w: [row(5, { requests: 1 })] }));
+  assert.equal(r.code, 0);
+  assert.equal(r.output, "switch_off=false\n");
+  assert.equal(annotations(r.lines, "error").length, 0);
+  const warnings = annotations(r.lines, "warning");
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /Worker requests.*2026-12-22T13:00:00Z/);
+});
+
+test("main alerts, and decides nothing, when the last complete hour has no D1 row and no quota is over", async () => {
+  // The G2 cron writes to D1 every ten minutes: a complete hour without a row is stale analytics.
+  for (const d1 of [[], [row(5, { rowsRead: 1, rowsWritten: 1 })], [row(12, { rowsRead: 1, rowsWritten: 1 })]]) {
+    const r = await mainAt(reply({ d1 }));
+    assert.equal(r.code, 1, JSON.stringify(d1));
+    const errors = annotations(r.lines, "error");
+    assert.equal(errors.length, 1, "one annotation");
+    assert.match(errors[0], /^::error::The G1 guard cannot decide, so it switches nothing off: no analytics row for D1 rows read and D1 rows written in the last complete hour \(2026-12-22T13:00:00Z\)/);
+    assert.equal(errors[0].split("\n").length, 1);
+    assert.doesNotMatch(errors[0], /tok-123|acct-456/);
+    assert.equal(r.output, null, "no switch_off is written, true or false");
+    assert.equal(r.report, report(decide(at(14, 12), parseReply(reply({ d1 }), windowFor(at(14, 12))))), "the report is kept for the run summary");
+    assert.equal(annotations(r.lines, "warning").length, 0);
+  }
+  // At 00:xx the hour asked for is yesterday's 23:00, and it has the same rule.
+  const early = await mainAt({ data: { viewer: { accounts: [{ d1: [], w: [row(-1, { requests: 1 })] }] } } }, at(0, 12));
+  assert.equal(early.code, 1);
+  assert.match(annotations(early.lines, "error")[0], /2026-12-21T23:00:00Z/);
+  // A request gap beside it is still only a warning: one error in all.
+  const both = await mainAt(reply({ d1: [], w: [] }));
+  assert.equal(both.code, 1);
+  assert.equal(annotations(both.lines, "error").length, 1);
+  assert.equal(annotations(both.lines, "warning").length, 1);
+  assert.match(annotations(both.lines, "warning")[0], /Worker requests/);
+});
+
+test("main still switches G1 off for a breach found in a day whose last hour has no D1 row", async () => {
+  // 99,845 rows written before 13:00 reach the limit with nothing projected from the missing hour.
+  const r = await mainAt(reply({ d1: [row(5, { rowsRead: 0, rowsWritten: 99_845 })] }));
+  assert.equal(r.code, 0);
+  assert.equal(r.output, "switch_off=true\n");
+  assert.equal(annotations(r.lines, "error").length, 0);
+  assert.equal(annotations(r.lines, "warning").length, 2, "one for each D1 metric");
+  assert.match(annotations(r.lines, "warning").join("\n"), /D1 rows read[^]*D1 rows written[^]*G1 goes off all the same/);
+  // And when the quota is far off, the same gap gives no decision at all.
+  assert.equal((await mainAt(reply({ d1: [row(5, { rowsRead: 0, rowsWritten: 99_844 })] }))).code, 1);
 });
 
 test("main exits 1 and decides nothing when the configuration or the analytics are wrong", async () => {
@@ -379,15 +438,182 @@ test("main exits 1 and decides nothing when the configuration or the analytics a
   assert.throws(() => readFileSync(good.G1_GUARD_REPORT), { code: "ENOENT" });
 });
 
-test("highestRelease reads versions as the deploy gate does", () => {
-  assert.equal(highestRelease(["v1.9.9", "v1.10.0", "v0.7.1"]), "v1.10.0");
-  assert.equal(highestRelease(["v0.7.1", "v0.7.0", "v0.6.9"]), "v0.7.1");
-  assert.equal(highestRelease(["v1.2.3", "v1.2.10", "v1.2.9"]), "v1.2.10");
-  assert.equal(highestRelease(["v9007199254740993.0.0", "v9007199254740992.0.0"]), "v9007199254740993.0.0");
-  // Names outside the release grammar never win.
-  assert.equal(highestRelease(["v0.7.1", "v99.0.0-rc1", "v01.2.3", "99.0.0", "main", "v1.2", "v1.2.3.4", "", " v50.0.0"]), "v0.7.1");
-  assert.equal(highestRelease(["main", "v1.2"]), null);
-  assert.equal(highestRelease([]), null);
+test("rankReleases lists the release tags highest first, each once, as the deploy gate reads versions", () => {
+  assert.deepEqual(rankReleases(["v1.9.9", "v1.10.0", "v0.7.1"]), ["v1.10.0", "v1.9.9", "v0.7.1"]);
+  assert.deepEqual(rankReleases(["v1.2.3", "v1.2.10", "v1.2.9", "v1.2.10"]), ["v1.2.10", "v1.2.9", "v1.2.3"]);
+  assert.deepEqual(rankReleases(["v9007199254740992.0.0", "v9007199254740993.0.0"]), ["v9007199254740993.0.0", "v9007199254740992.0.0"]);
+  // Names outside the release grammar are not release tags.
+  assert.deepEqual(rankReleases(["v0.7.1", "v99.0.0-rc1", "v01.2.3", "99.0.0", "main", "v1.2", "v1.2.3.4", "", " v50.0.0", null]), ["v0.7.1"]);
+  assert.deepEqual(rankReleases(["main", "v1.2"]), []);
+  assert.deepEqual(rankReleases([]), []);
+});
+
+// The release tags, as the deploy gate sees them through the GitHub API: faked as in ci-gate.test.mjs.
+const REPO = "own/repo";
+const gsha = (n) => n.toString(16).padStart(40, "0");
+const TIP = gsha(0x4444);
+const ROOT = gsha(0x5555);
+const CI = { success: ["completed", "success"], failure: ["completed", "failure"], in_progress: ["in_progress", null] };
+
+/**
+ * The repository's tags as a Map of API path to reply (an Error: the call
+ * fails). `tags` are in the order they were made, oldest first, each `{ name,
+ * ci, cargo, annotated }`: `ci` is success (the default), failure,
+ * in_progress or none, `cargo` the version in the tag's Cargo.toml, and a tag
+ * that is not `annotated` (default true) is a lightweight one. The tag list
+ * is returned in that order, not sorted.
+ */
+function releaseWorld(tags) {
+  const routes = new Map();
+  const set = (p, v) => routes.set(p, v);
+  const commits = tags.map((_, i) => gsha(0x1000 + i));
+  tags.forEach((t, i) => {
+    const object = gsha(0x2000 + i);
+    set(`repos/${REPO}/git/ref/tags/${t.name}`, {
+      ref: `refs/tags/${t.name}`,
+      object: t.annotated === false ? { type: "commit", sha: commits[i] } : { type: "tag", sha: object },
+    });
+    set(`repos/${REPO}/git/tags/${object}`, { tag: t.name, object: { type: "commit", sha: commits[i] } });
+    const toml = `[workspace.package]\nversion = "${t.cargo ?? t.name.slice(1)}"\n`;
+    set(`repos/${REPO}/contents/Cargo.toml?ref=${commits[i]}`, { type: "file", encoding: "base64", content: Buffer.from(toml).toString("base64") });
+    const [status, conclusion] = CI[t.ci ?? "success"] ?? [];
+    const runs = t.ci === "none" ? [] : [{ id: 100 + i, head_sha: commits[i], head_branch: t.name, event: "push", status, conclusion, run_number: 1, run_attempt: 1 }];
+    set(`repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${commits[i]}&per_page=100&page=1`, { total_count: runs.length, workflow_runs: runs });
+  });
+  // main: TIP, then the tags' commits newest first, then a root.
+  const chain = [TIP, ...[...commits].reverse(), ROOT];
+  const list = chain.map((id, k) => ({ sha: id, parents: k + 1 < chain.length ? [{ sha: chain[k + 1] }] : [] }));
+  list.forEach((c, k) => set(`repos/${REPO}/commits?sha=${c.sha}&per_page=100`, list.slice(k)));
+  set(`repos/${REPO}/git/ref/heads/main`, { ref: "refs/heads/main", object: { type: "commit", sha: TIP } });
+  set(`repos/${REPO}/tags?per_page=100&page=1`, tags.map((t) => ({ name: t.name })));
+  return routes;
+}
+
+const releaseApi = (routes, calls = []) => async (p) => {
+  calls.push(p);
+  const v = routes.get(p);
+  if (v === undefined) throw new Error(`unexpected path ${p}`);
+  if (v instanceof Error) throw v;
+  return v;
+};
+const names = (...v) => v.map((name) => ({ name }));
+const asked = (calls, tag) => calls.includes(`repos/${REPO}/git/ref/tags/${tag}`);
+
+test("a switch-off deploys the highest release tag when it passes the deploy gate, without a rollback", async () => {
+  const calls = [];
+  const r = await pickTag({ repo: REPO, api: releaseApi(releaseWorld(names("v0.7.0", "v0.7.1", "v0.7.2")), calls) });
+  assert.deepEqual([r.tag, r.rollback, r.tried], ["v0.7.2", false, []]);
+  assert.equal(asked(calls, "v0.7.1"), false, "no lower tag is looked at");
+  // The tags are ranked by version, not by the order the API lists them.
+  const shuffled = await pickTag({ repo: REPO, api: releaseApi(releaseWorld(names("v0.10.0", "v0.9.9", "v0.2.0"))) });
+  assert.deepEqual([shuffled.tag, shuffled.rollback], ["v0.10.0", false]);
+});
+
+test("a switch-off deploys the first lower tag that passes, as a rollback, when the higher ones do not", async () => {
+  // v0.7.3 has red CI, v0.7.2 is still in CI (the deploy that follows it has not happened): production runs v0.7.1.
+  const world = releaseWorld([{ name: "v0.7.0" }, { name: "v0.7.1" }, { name: "v0.7.2", ci: "in_progress" }, { name: "v0.7.3", ci: "failure" }]);
+  const calls = [];
+  const r = await pickTag({ repo: REPO, api: releaseApi(world, calls) });
+  assert.deepEqual([r.tag, r.rollback], ["v0.7.1", true]);
+  assert.deepEqual(r.tried.map((t) => t.tag), ["v0.7.3", "v0.7.2"]);
+  assert.match(r.tried[0].reason, /CI on [0-9a-f]{40} concluded failure/);
+  assert.match(r.tried[1].reason, /still in_progress/);
+  assert.equal(asked(calls, "v0.7.0"), false, "the walk stops at the first that passes");
+});
+
+test("every refusal of the gate sends the walk on to the next tag", async () => {
+  const world = releaseWorld([
+    { name: "v0.6.0" },
+    { name: "v0.6.1", ci: "none" },
+    { name: "v0.6.2", cargo: "0.6.9" },
+    { name: "v0.6.3", annotated: false },
+  ]);
+  const r = await pickTag({ repo: REPO, api: releaseApi(world) });
+  assert.deepEqual([r.tag, r.rollback], ["v0.6.0", true]);
+  assert.deepEqual(r.tried.map((t) => t.tag), ["v0.6.3", "v0.6.2", "v0.6.1"]);
+  assert.match(r.tried[0].reason, /not an annotated tag/);
+  assert.match(r.tried[1].reason, /workspace version is 0\.6\.9/);
+  assert.match(r.tried[2].reason, /no CI run/);
+});
+
+test("a tag that is not on main's history does not pass either", async () => {
+  const world = releaseWorld([{ name: "v0.5.0" }, { name: "v0.5.1" }]);
+  // main's tip is v0.5.0's commit: v0.5.1's commit is on no first-parent chain from it.
+  const tip = gsha(0x1000);
+  world.set(`repos/${REPO}/git/ref/heads/main`, { ref: "refs/heads/main", object: { type: "commit", sha: tip } });
+  world.set(`repos/${REPO}/commits?sha=${tip}&per_page=100`, [{ sha: tip, parents: [{ sha: ROOT }] }, { sha: ROOT, parents: [] }]);
+  const r = await pickTag({ repo: REPO, api: releaseApi(world) });
+  assert.deepEqual([r.tag, r.rollback], ["v0.5.0", true]);
+  assert.match(r.tried[0].reason, /not on main's first-parent history/);
+});
+
+test("the walk is bounded, and gives no tag when none of the highest passes", async () => {
+  assert.equal(TAG_WALK_LIMIT, 10);
+  const all = Array.from({ length: 12 }, (_, i) => ({ name: `v0.1.${i}`, ci: "failure" }));
+  const calls = [];
+  const r = await pickTag({ repo: REPO, api: releaseApi(releaseWorld(all), calls) });
+  assert.equal(r.tag, null);
+  assert.equal(r.rollback, false);
+  assert.deepEqual(r.tried.map((t) => t.tag), Array.from({ length: 10 }, (_, i) => `v0.1.${11 - i}`));
+  assert.equal(r.ranked, 12);
+  assert.equal(asked(calls, "v0.1.1"), false, "the 11th tag is not asked about");
+  assert.equal(asked(calls, "v0.1.2"), true, "the 10th is");
+  // A passing tag beyond the bound is not reached; one inside it is.
+  const deep = [{ name: "v0.1.0" }, ...Array.from({ length: 10 }, (_, i) => ({ name: `v0.1.${i + 1}`, ci: "failure" }))];
+  assert.equal((await pickTag({ repo: REPO, api: releaseApi(releaseWorld(deep)) })).tag, null);
+  const near = [{ name: "v0.1.0" }, ...Array.from({ length: 9 }, (_, i) => ({ name: `v0.1.${i + 1}`, ci: "failure" }))];
+  assert.equal((await pickTag({ repo: REPO, api: releaseApi(releaseWorld(near)) })).tag, "v0.1.0");
+  assert.equal((await pickTag({ repo: REPO, api: releaseApi(releaseWorld(all)), limit: 2 })).tried.length, 2);
+  assert.equal((await pickTag({ repo: REPO, api: releaseApi(releaseWorld([])) })).ranked, 0);
+});
+
+test("a GitHub API failure stops the walk: it says nothing about the tag, so no lower tag is tried", async () => {
+  const world = releaseWorld([{ name: "v0.7.0" }, { name: "v0.7.1" }]);
+  const calls = [];
+  world.set(`repos/${REPO}/git/ref/heads/main`, new Error("HTTP 502"));
+  await assert.rejects(pickTag({ repo: REPO, api: releaseApi(world, calls) }), /could not be asked about v0\.7\.1: GitHub API unavailable: HTTP 502/);
+  assert.equal(asked(calls, "v0.7.0"), false);
+  // The tag list itself.
+  const noList = releaseWorld([{ name: "v0.7.0" }]);
+  noList.set(`repos/${REPO}/tags?per_page=100&page=1`, new Error("HTTP 500"));
+  await assert.rejects(pickTag({ repo: REPO, api: releaseApi(noList) }), /HTTP 500/);
+});
+
+test("releaseTag writes the tag and whether it is a rollback where the workflow reads them", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "g1-guard-tag-"));
+  const attempt = async (tags, env = {}, api) => {
+    const out = join(dir, `out-${Math.random()}`);
+    writeFileSync(out, "earlier=1\n");
+    const lines = [];
+    const code = await releaseTag({ env: { GITHUB_REPOSITORY: REPO, GITHUB_OUTPUT: out, ...env }, api: api ?? releaseApi(releaseWorld(tags)), log: (l) => lines.push(l) });
+    return { code, lines, out: readFileSync(out, "utf8") };
+  };
+  const top = await attempt([{ name: "v0.7.0" }, { name: "v0.7.1" }]);
+  assert.deepEqual([top.code, top.out], [0, "earlier=1\ntag=v0.7.1\nrollback=false\n"]);
+  assert.deepEqual(top.lines, ["Deploy v0.7.1."]);
+  const lower = await attempt([{ name: "v0.7.0" }, { name: "v0.7.1", ci: "failure" }]);
+  assert.deepEqual([lower.code, lower.out], [0, "earlier=1\ntag=v0.7.0\nrollback=true\n"]);
+  assert.match(lower.lines[0], /^v0\.7\.1 does not pass the deploy gate: .*concluded failure/);
+  assert.match(lower.lines[1], /^Deploy v0\.7\.0, as a rollback/);
+
+  // No tag passes, the repository has none, the API fails, no repository: an error, and nothing written.
+  const red = await attempt([{ name: "v0.7.0", ci: "failure" }, { name: "v0.7.1", ci: "failure" }]);
+  const errors = (r) => r.lines.filter((l) => l.startsWith("::error::"));
+  assert.deepEqual([red.code, red.out], [1, "earlier=1\n"]);
+  assert.equal(errors(red).length, 1);
+  assert.match(errors(red)[0], /^::error::The G1 guard cannot choose a release tag to deploy: no release tag passes the deploy gate \(all 2 tried\), so no deploy was started$/);
+  const many = await attempt(Array.from({ length: 12 }, (_, i) => ({ name: `v0.1.${i}`, ci: "failure" })));
+  assert.match(errors(many)[0], /the highest 10 of 12 tried/);
+  const none = await attempt([]);
+  assert.deepEqual([none.code, none.out], [1, "earlier=1\n"]);
+  assert.match(errors(none)[0], /no release tag vMAJOR\.MINOR\.PATCH/);
+  const down = await attempt([], {}, async () => { throw new Error("HTTP 502\nBad Gateway"); });
+  assert.equal(down.code, 1);
+  assert.equal(errors(down).length, 1);
+  assert.match(errors(down)[0], /HTTP 502 Bad Gateway$/);
+  const bare = await attempt([{ name: "v0.7.0" }], { GITHUB_REPOSITORY: "" });
+  assert.deepEqual([bare.code, bare.out], [1, "earlier=1\n"]);
+  assert.match(errors(bare)[0], /GITHUB_REPOSITORY is not set/);
 });
 
 // The command line, as the workflow runs it. A preload stands in for the API: it answers the
@@ -400,8 +626,9 @@ globalThis.fetch = async (url, init) => {
   for (let t = from; t < to; t += 3_600_000) hours.push(new Date(t).toISOString());
   const per = Number(process.env.G1_STUB_ROWS_WRITTEN);
   if (process.env.G1_STUB_MODE === "denied") return new Response("denied", { status: 403 });
+  const noD1 = process.env.G1_STUB_MODE === "no-d1";
   return new Response(JSON.stringify({ data: { viewer: { accounts: [{
-    d1: hours.map((h) => ({ dimensions: { datetimeHour: h }, sum: { rowsRead: 10, rowsWritten: per } })),
+    d1: noD1 ? [] : hours.map((h) => ({ dimensions: { datetimeHour: h }, sum: { rowsRead: 10, rowsWritten: per } })),
     w: hours.map((h) => ({ dimensions: { datetimeHour: h }, sum: { requests: 5 } })),
   }] } } }));
 };
@@ -440,16 +667,61 @@ test("the command line fails, and decides nothing, without its configuration or 
   const denied = cli({ ...keys, G1_STUB_MODE: "denied" });
   assert.deepEqual([denied.status, denied.output, denied.report], [1, null, null]);
   assert.match(denied.stdout, /HTTP 403/);
+  // No D1 row for the last complete hour and no breach: an alert (exit 1), the report kept, no decision.
+  const stale = cli({ ...keys, G1_STUB_MODE: "no-d1" });
+  assert.deepEqual([stale.status, stale.output], [1, null]);
+  assert.match(stale.stdout, /::error::The G1 guard cannot decide, so it switches nothing off: no analytics row for D1 rows read and D1 rows written/);
+  assert.match(stale.report, /G1 stays on\./);
 });
 
-test("the command line names the highest release tag on stdin", () => {
-  const run = (input, args = ["highest-release"]) =>
-    spawnSync(process.execPath, [new URL("./g1-guard.mjs", import.meta.url).pathname, ...args], { input, encoding: "utf8" });
-  const hit = run("v0.7.0\nv0.10.0\nv0.9.9\nmain\n");
-  assert.deepEqual([hit.status, hit.stdout], [0, "v0.10.0\n"]);
-  const none = run("main\nv1.2\n");
-  assert.equal(none.status, 1);
-  assert.equal(none.stdout, "");
-  assert.equal(run("", ["highest-release"]).status, 1);
-  assert.equal(run("v1.0.0\n", ["nonsense"]).status, 2);
+// `release-tag` as the workflow runs it, with a fake `gh` first on PATH that answers from a table.
+const releaseCli = (routes, args = ["release-tag"], env = {}) => {
+  const dir = mkdtempSync(join(tmpdir(), "g1-guard-gh-"));
+  const table = join(dir, "routes.json");
+  writeFileSync(table, JSON.stringify(Object.fromEntries([...routes].map(([k, v]) => [k, v instanceof Error ? { __fail: true } : v]))));
+  writeFileSync(
+    join(dir, "gh"),
+    `#!${process.execPath}
+const routes = JSON.parse(require("node:fs").readFileSync(${JSON.stringify(table)}, "utf8"));
+const p = process.argv[3];
+if (process.argv[2] !== "api" || !(p in routes)) { console.error("unexpected call " + process.argv.slice(2).join(" ")); process.exit(1); }
+if (routes[p] === null) { console.error("gh: Not Found (HTTP 404)"); process.exit(1); }
+if (routes[p].__fail) { console.error("gh: Bad Gateway (HTTP 502)"); process.exit(1); }
+console.log(JSON.stringify(routes[p]));
+`,
+  );
+  chmodSync(join(dir, "gh"), 0o755);
+  const out = join(dir, "out");
+  const r = spawnSync(process.execPath, [new URL("./g1-guard.mjs", import.meta.url).pathname, ...args], {
+    encoding: "utf8",
+    env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: REPO, GITHUB_OUTPUT: out, ...env },
+  });
+  let output = null;
+  try { output = readFileSync(out, "utf8"); } catch { /* nothing written */ }
+  return { status: r.status, stdout: r.stdout, stderr: r.stderr, output };
+};
+
+test("the command line names the release tag to deploy, through gh", () => {
+  const hit = releaseCli(releaseWorld([{ name: "v0.7.0" }, { name: "v0.7.1" }]));
+  assert.deepEqual([hit.status, hit.output], [0, "tag=v0.7.1\nrollback=false\n"]);
+  const lower = releaseCli(releaseWorld([{ name: "v0.7.0" }, { name: "v0.7.1", ci: "failure" }]));
+  assert.deepEqual([lower.status, lower.output], [0, "tag=v0.7.0\nrollback=true\n"]);
+  const red = releaseCli(releaseWorld([{ name: "v0.7.0", ci: "failure" }]));
+  assert.deepEqual([red.status, red.output], [1, null]);
+  assert.match(red.stdout, /::error::The G1 guard cannot choose a release tag to deploy: no release tag passes/);
+  const down = releaseWorld([{ name: "v0.7.0" }]);
+  down.set(`repos/${REPO}/git/ref/heads/main`, new Error("HTTP 502"));
+  const failed = releaseCli(down);
+  assert.deepEqual([failed.status, failed.output], [1, null]);
+  assert.match(failed.stdout, /GitHub API unavailable: .*HTTP 502/);
+  assert.equal(releaseCli(releaseWorld([]), ["release-tag"], { GITHUB_REPOSITORY: "" }).status, 1);
+});
+
+test("the command line refuses an argument it does not know", () => {
+  const world = releaseWorld([{ name: "v0.7.0" }]);
+  for (const args of [["highest-release"], ["nonsense"], ["release-tag", "extra"]]) {
+    const r = releaseCli(world, args);
+    assert.deepEqual([r.status, r.output, r.stdout], [2, null, ""], args.join(" "));
+    assert.match(r.stderr, /usage: g1-guard\.mjs \[release-tag\]/);
+  }
 });
