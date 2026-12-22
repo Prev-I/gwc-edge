@@ -48,6 +48,19 @@ unverified to verified. It was not full, so `alive_full` did not apply. The
 hostfile, read from another address afterwards, listed it. The owner accepted
 gate 3. Gate 4 (the soak) remains. The decision is unchanged.
 
+Note, 2026-12-22: the deploy path that gate 4 asks for is settled. `deploy.yml`
+passes the repository variable `GWC_G1_DATABASE_ID` to `deploy.sh`, so G1 is on
+exactly when the variable is set, and a run started by hand can set `g1_off` to
+deploy with G1 off. This replaces "The GitHub workflow remains G2-only. Its next
+deploy will disable a manual opt-in" under *Trying the prototype*. The hourly
+rule of *When to switch G1 off* is automated by `.github/workflows/g1-guard.yml`
+and `scripts/g1-guard.mjs`, which project the account's usage from the GraphQL
+Analytics API and start a `g1_off` deploy when a projection reaches its limit;
+the owner still deletes the variable
+([runbook](../operations.md#the-g1-soak)). FOXY joins CRUX in the shipped
+`CLIENT_DENYLIST`, as the owner decided before G1 goes on. The decision is
+unchanged.
+
 ## Isolation
 
 Give G1 its own D1 binding (`G1_DB`) with the same migrations. Use separate

@@ -51,11 +51,16 @@ scripts/lib.sh      D1 database lookup shared by deploy.sh and seed.sh
 scripts/wasm-size.sh the built module's byte budget (ADR-0026), run in CI after the build
 scripts/ci-gate.mjs the deploy workflow's gate: an annotated release tag on main's first-parent history, with green CI
                     on its commit (ADR-0029; ADR-0018, 0025 before it)
+scripts/g1-guard.mjs ADR-0028's hourly switch-off rule: projects the account's three daily quotas from the
+                    GraphQL Analytics API and decides whether G1 goes off; `highest-release` names the tag to
+                    redeploy (g1-guard.yml runs it; operations.md, "The G1 soak")
 scripts/fuzz.sh     cargo fuzz on the dated nightly; fuzz/ is its own workspace
 scripts/seed.sh     one-shot seeding from the known caches (dkac first) via the gwc_seed tool
 scripts/integration.sh  wrangler dev + isolated seeded D1 + cron run + gwc-testclient tests
 scripts/g1-test-worker.mjs  the Worker entry point of integration.sh's G1 phase
-.github/workflows/  ci.yml (every check), deploy.yml (gated deploy of a release tag), prod-smoke.yml (daily production check)
+.github/workflows/  ci.yml (every check), deploy.yml (gated deploy of a release tag; G1 on when `GWC_G1_DATABASE_ID` is
+                    set, off for a run by hand with `g1_off`), prod-smoke.yml (daily production check),
+                    g1-guard.yml (hourly quota guard while G1 is on: starts a `g1_off` deploy and opens an issue)
 wrangler.jsonc      Worker config; build runs worker-build
 wrangler.no-d1.jsonc  tests only: the Worker without D1, for degraded-mode tests
 mise.toml           every tool, pinned; CI installs from the same file
@@ -78,10 +83,11 @@ After changing `mise.toml`, run `mise lock` and commit both `mise.lock` and
 `.github/workflows/ci.yml` (both `install_args` and the toolchain check) and
 the README's install line: change them in the same commit. `deploy.yml` names
 only mise's own version: it installs the other tools at the versions the
-deployed commit's own `mise.toml` pins (ADR-0029). Two workflows use the
+deployed commit's own `mise.toml` pins (ADR-0029). Three workflows use the
 runner's own tools on purpose: the deploy gate's step (`scripts/ci-gate.mjs`,
-ADR-0018, ADR-0029) and the `prod-smoke` workflow (`scripts/smoke.sh --prod`,
-and `gh` for its issue).
+ADR-0018, ADR-0029), the `prod-smoke` workflow (`scripts/smoke.sh --prod`,
+and `gh` for its issue) and the `g1-guard` workflow (`scripts/g1-guard.mjs`,
+and `gh` for its deploy and issue).
 
 ```bash
 rustc --version                      # the stable version mise.toml pins

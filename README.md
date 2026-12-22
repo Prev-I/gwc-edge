@@ -258,7 +258,10 @@ In the repository settings:
    `prod-smoke` workflow reads it too. Optionally `GWC_ADVERTISE`: `on`
    lets the cron advertise this cache to verified caches that do not list
    it (ADR-0021); unset, or `off`, is the default. Any other value fails the
-   deploy.
+   deploy. Optionally `GWC_G1_DATABASE_ID`: the id of a pre-created
+   `gwc-edge-g1` D1 database turns classic Gnutella on (ADR-0028); unset is
+   the default, G1 off. Set it only as `docs/operations.md`, "The G1 soak",
+   describes.
 4. **Protect the release tags** before the first tag deploys: a tag ruleset on
    `refs/tags/v*` that forbids deletion, update and non-fast-forward, with no
    bypass actor. Anyone with write access can push a tag or start the
@@ -274,6 +277,12 @@ changes to zone settings break Shareaza without failing anything else, which
 is why this check exists. GitHub disables scheduled workflows after 60 days
 without repository activity: re-enable it in the Actions tab when that
 happens.
+
+`.github/workflows/g1-guard.yml` runs every hour while `GWC_G1_DATABASE_ID`
+is set. It projects the account's daily quotas, and when one is about to run
+out it deploys with G1 off and opens an issue (`docs/operations.md`, "The G1
+soak"). It needs the repository secrets `CLOUDFLARE_ANALYTICS_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID`.
 
 ### 5. After deploying
 
