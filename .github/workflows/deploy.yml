@@ -1,8 +1,12 @@
 name: deploy
 
-# Deploys main to Cloudflare after CI passed on it, or on demand
-# (ADR-0015, README "Deploying"). Configuration lives in the repository, not
-# in the committed wrangler.jsonc:
+# Deploys a release tag to Cloudflare after CI passed on it, or on demand
+# (ADR-0029, ADR-0015, README "Deploy from GitHub"). A merge to main deploys
+# nothing: the owner pushes an annotated tag vMAJOR.MINOR.PATCH on the merged
+# release commit, ci runs on it, and this workflow follows a green run. By
+# hand, start it from main with the tag as the `tag` input; `rollback` lets it
+# deploy a tag lower than the highest. Configuration lives in the repository,
+# not in the committed wrangler.jsonc:
 #   secrets   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, in the `production`
 #             environment, limited to the main branch (README, "Deploy from
 #             GitHub"), so no other branch's workflow can read them
@@ -11,24 +15,37 @@ name: deploy
 #             verified caches (ADR-0021); unset means off
 # Until the two secrets and GWC_CANONICAL_URL are set, the job only says so
 # and succeeds.
+#
+# This workflow and its gate always come from main: a workflow_run workflow runs
+# from the default branch, and a run started by hand runs from main only. The
+# tag reaches the gate through an environment variable, never a `run:` line.
 
 on:
   workflow_run:
     workflows: [ci]
     types: [completed]
-    branches: [main]
+    # Names that start like a release tag: runs for main and for most other
+    # branches never start a deploy run. The filter is loose: it also matches a
+    # branch named like v1feature, and a pull request from a branch named like a
+    # tag. The job's `if` skips a pull request, and the gate refuses a CI run
+    # started by hand on such a branch, since its name is no release tag.
+    branches: ["v[0-9]*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to deploy, as vMAJOR.MINOR.PATCH"
+        required: true
+        type: string
+      rollback:
+        description: "Allow a tag lower than the highest release tag"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
-  # The gate reads the CI workflow's runs for the commit (scripts/ci-gate.mjs).
+  # The gate reads the repository's tags, history and CI runs (scripts/ci-gate.mjs).
   actions: read
-
-concurrency:
-  # One deploy at a time; never cancel a deploy half-way. CI runs can finish
-  # out of order, so the job also skips a commit that is no longer main's tip.
-  group: deploy
-  cancel-in-progress: false
 
 env:
   WRANGLER_SEND_METRICS: "false"
@@ -37,19 +54,28 @@ env:
 jobs:
   deploy:
     name: deploy to Cloudflare
-    # A green CI run on main, of a push or started by hand (ADR-0025), or a
-    # manual run of this workflow on main.
+    # A green CI run of a push or of a run started by hand, in this repository
+    # (a fork's pull request run is another repository's), or a run of this
+    # workflow started by hand on main. The gate checks the rest.
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 30
+    # One deploy at a time; never cancel a deploy half-way. At the job, so a run
+    # that the `if` skips never enters the group and cannot cancel a pending
+    # deploy. GitHub keeps one running and one pending deploy, and a newer
+    # pending one cancels the older: start a cancelled deploy again by hand.
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
     env:
       GWC_CANONICAL_URL: ${{ vars.GWC_CANONICAL_URL }}
       GWC_ADVERTISE: ${{ vars.GWC_ADVERTISE }}
-      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       # The secrets reach only this step and the deploy step, not the tool
       # installers in between.
@@ -65,29 +91,77 @@ jobs:
           else
             echo "ok=true" >> "$GITHUB_OUTPUT"
           fi
+      # The gate is main's own copy: the workflow's commit, in a directory of its
+      # own, and it has run before the commit to deploy is checked out, so that
+      # commit's scripts cannot change it.
       - if: steps.configured.outputs.ok == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The commit CI tested, not whatever main is now.
-          ref: ${{ env.SHA }}
+          ref: ${{ github.sha }}
+          path: gate
           persist-credentials: false
-      # The gate, for every run, manual ones included: only main's tip, and
-      # only once CI has passed on that exact commit. A newer tip skips (its
-      # own run deploys it); anything else, or no evidence, fails the job.
+      # Every run, manual ones included: a release tag that is annotated, on
+      # main's first-parent history, whose version matches Cargo.toml, with CI
+      # green on that exact commit, and the highest release tag unless a
+      # rollback was asked for by hand. Anything else, or no evidence, fails
+      # the job. The outputs are the commit to deploy and the tag.
       - if: steps.configured.outputs.ok == 'true'
-        name: main's tip, with green CI?
+        name: release tag with green CI?
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/ci-gate.mjs
+          TAG: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || inputs.tag }}
+          ROLLBACK: ${{ inputs.rollback }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+        run: node gate/scripts/ci-gate.mjs
+      # The commit CI tested and the gate validated, not whatever main is now.
+      - if: steps.gate.outputs.deploy == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.gate.outputs.sha }}
+          persist-credentials: false
+      # The deploy tools at the versions that commit's mise.toml and mise.lock
+      # pin, so the build is the one its tag was tested with. Named without
+      # versions, so the development tools stay out. `rust` brings both of
+      # its toolchains, the dated nightly too; the stable one stays active, as
+      # the first entry of mise.toml (checked on v0.7.0: rustc 1.99.1 builds).
       - if: steps.gate.outputs.deploy == 'true'
         uses: jdx/mise-action@8418fedb1110381a0d3ba51a7a415d7c1b884550 # v5.2.2
         with:
           version: ${{ env.MISE_VERSION }}
-          install_args: rust@1.99.1 node npm:wrangler cargo:worker-build
+          install_args: rust node npm:wrangler cargo:worker-build
+      # The tagged commit's own scripts, with the production token (ADR-0029).
+      # Wrangler appends one JSON record per line of what it did to
+      # WRANGLER_OUTPUT_FILE_PATH, whichever command writes it: the summary
+      # reads the Worker version of this very deploy from its `deploy` record,
+      # not the newest deployment the account lists by then.
       - if: steps.gate.outputs.deploy == 'true'
         name: migrate, deploy, check as Shareaza
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-output.ndjson
         run: scripts/deploy.sh
+      # No secrets here: it reads the file the step above wrote.
+      - if: steps.gate.outputs.deploy == 'true'
+        name: record the tag, the commit and the Worker version
+        env:
+          TAG: ${{ steps.gate.outputs.tag }}
+          SHA: ${{ steps.gate.outputs.sha }}
+          WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-output.ndjson
+        run: |
+          # The deploy has succeeded; a failed lookup must not turn it red.
+          version=$(node -e '
+            const records = require("node:fs").readFileSync(process.argv[1], "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+            const id = records.filter((r) => r.type === "deploy").at(-1)?.version_id;
+            if (!/^[0-9a-f-]{8,64}$/i.test(id ?? "")) process.exit(1);
+            console.log(id);
+          ' "$WRANGLER_OUTPUT_FILE_PATH" 2>/dev/null) || version="unknown (no deploy record)"
+          {
+            echo "## Deployed"
+            echo "- tag: \`$TAG\`"
+            echo "- commit: \`$SHA\`"
+            echo "- Worker version: \`$version\`"
+          } >> "$GITHUB_STEP_SUMMARY"

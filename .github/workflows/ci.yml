@@ -4,22 +4,29 @@ on:
   pull_request:
   push:
     branches: [main]
-  # Started by hand on main (a fork's first deploy, or after a sync that ran
-  # nothing), a green run counts for the deploy gate like a push's (ADR-0025).
+    # A release tag runs ci on the tagged commit, and the deploy workflow follows
+    # a green run (ADR-0029). Any tag of this shape runs it; the deploy gate
+    # refuses the names that are not vMAJOR.MINOR.PATCH.
+    tags: ["v*.*.*"]
+  # Started by hand on main or on a release tag, a green run counts for the
+  # deploy gate like a push's (ADR-0025, ADR-0029). A fork that has the upstream
+  # release tag starts it on the tag, and the deploy follows.
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  # Pull requests share a group per branch and cancel superseded runs. Pushes
-  # get a group per commit: a shared group keeps only one pending run and would
-  # silently drop the commits queued in between. Manual runs share their
-  # commit's group too, so a pending manual run on main can be cancelled by a
-  # later one on another branch at the same commit. No deploy follows (the
-  # gate refuses one started by hand, ADR-0025); running ci again on main
-  # fixes it.
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  # Pull requests share a group per branch and cancel superseded runs. A run on
+  # a release tag gets a group of its own, keyed by the tag's ref (ADR-0029):
+  # keyed by commit, the tag's run would wait behind the run on main for the
+  # same commit, and a third run on that commit would cancel it, so no deploy
+  # would follow. Other runs get a group per commit: a shared group keeps only
+  # one pending run and would silently drop the commits queued in between.
+  # Manual runs on main share their commit's group too, so a pending manual run
+  # on main can be cancelled by a later one on another branch at the same
+  # commit. Nothing deploys from a run on main; running ci again fixes it.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || startsWith(github.ref, 'refs/tags/') && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

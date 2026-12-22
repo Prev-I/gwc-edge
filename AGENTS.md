@@ -49,12 +49,13 @@ scripts/render-config.mjs  validates the deploy inputs, renders wrangler.deploy.
                     renders that prove production's output unchanged
 scripts/lib.sh      D1 database lookup shared by deploy.sh and seed.sh
 scripts/wasm-size.sh the built module's byte budget (ADR-0026), run in CI after the build
-scripts/ci-gate.mjs the deploy workflow's gate: main's tip with green CI on that commit (ADR-0018, 0025)
+scripts/ci-gate.mjs the deploy workflow's gate: an annotated release tag on main's first-parent history, with green CI
+                    on its commit (ADR-0029; ADR-0018, 0025 before it)
 scripts/fuzz.sh     cargo fuzz on the dated nightly; fuzz/ is its own workspace
 scripts/seed.sh     one-shot seeding from the known caches (dkac first) via the gwc_seed tool
 scripts/integration.sh  wrangler dev + isolated seeded D1 + cron run + gwc-testclient tests
 scripts/g1-test-worker.mjs  the Worker entry point of integration.sh's G1 phase
-.github/workflows/  ci.yml (every check), deploy.yml (gated deploy), prod-smoke.yml (daily production check)
+.github/workflows/  ci.yml (every check), deploy.yml (gated deploy of a release tag), prod-smoke.yml (daily production check)
 wrangler.jsonc      Worker config; build runs worker-build
 wrangler.no-d1.jsonc  tests only: the Worker without D1, for degraded-mode tests
 mise.toml           every tool, pinned; CI installs from the same file
@@ -74,11 +75,13 @@ that `cargo fuzz` needs, which `mise.toml` pins beside the stable toolchain.
 After changing `mise.toml`, run `mise lock` and commit both `mise.lock` and
 `.mise/locks/`, deleting version directories under `.mise/locks/` that
 `mise.lock` no longer references. The stable Rust version is repeated in
-`.github/workflows/ci.yml` (both `install_args` and the toolchain check),
-`.github/workflows/deploy.yml` and the README's install line: change them in
-the same commit. Two workflows use the runner's own tools on purpose: the
-deploy gate's step (`scripts/ci-gate.mjs`, ADR-0018) and the `prod-smoke`
-workflow (`scripts/smoke.sh --prod`, and `gh` for its issue).
+`.github/workflows/ci.yml` (both `install_args` and the toolchain check) and
+the README's install line: change them in the same commit. `deploy.yml` names
+only mise's own version: it installs the other tools at the versions the
+deployed commit's own `mise.toml` pins (ADR-0029). Two workflows use the
+runner's own tools on purpose: the deploy gate's step (`scripts/ci-gate.mjs`,
+ADR-0018, ADR-0029) and the `prod-smoke` workflow (`scripts/smoke.sh --prod`,
+and `gh` for its issue).
 
 ```bash
 rustc --version                      # the stable version mise.toml pins
@@ -100,9 +103,16 @@ scripts/integration.sh               # GWC_PORT overrides the default 18789
 ```
 
 CI (`.github/workflows/ci.yml`) runs these checks, except the local
-migration step, on every pull request and every push to `main`, and when
-started by hand (ADR-0025). Where this list and the workflow differ, the
-workflow is authoritative.
+migration step, on every pull request, every push to `main` and every push
+of a release tag `v*.*.*`, and when started by hand on `main` or on a tag
+(ADR-0025, ADR-0029). Where this list and the workflow differ, the workflow
+is authoritative.
+
+**A merge to `main` deploys nothing.** Production deploys only from an
+annotated release tag `vX.Y.Z` that the owner pushes on a merged release
+commit, once CI passes on the tag. A deploy started by hand can rely on green
+CI for the same commit on `main` instead (ADR-0029; the procedure is in
+`docs/operations.md`, "Deploying safely").
 
 `scripts/deploy.sh --dry-run` uploads nothing, but it replaces
 `wrangler.deploy.json` with a render whose database id is a placeholder. A
@@ -204,8 +214,10 @@ every deploy.
   existing one. Core tests check that the CHECK constraints match core's
   bounds (`Kind`, `MIN_PORT`); keep it that way when adding columns. A
   migration lands before the code, so it must also work with the Worker
-  already deployed: expand in one release, contract in a later one
-  (ADR-0015; `docs/operations.md`, "Deploying safely").
+  already deployed, and every prefix of a release's migrations must work with
+  the Worker serving production then, since a release can bring several:
+  expand in one release, contract in a later one (ADR-0015, ADR-0029;
+  `docs/operations.md`, "Deploying safely").
 - **ADRs change by new records** (`docs/adr/README.md`). A new record gets a
   row in the index, and every record it amends or supersedes gets the link
   in its status line and its index row. An accepted record's decision text

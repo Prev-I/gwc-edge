@@ -256,13 +256,15 @@ only loopback test peers, so every real check fails (ADR-0012). `cron` is:
 ### Turning advertising on
 
 Advertising is off by default. To turn it on, set the repository variable
-`GWC_ADVERTISE` to `on` and deploy; check that `/healthz` then reports
-`"advertise":"on"`. While it is on, each run advertises this cache to at most
+`GWC_ADVERTISE` to `on` and start `deploy` by hand from `main` with the tag
+production runs (`rollback` set when that tag is lower than the highest; a
+variable change deploys nothing by itself, ADR-0029); check that `/healthz`
+then reports `"advertise":"on"`. While it is on, each run advertises this cache to at most
 one verified cache whose urlfile reply, read whole, lists other caches but not
 this one, at most once in 30 days per host, never to a cache whose pong starts
 with Skulls (ADR-0021). Watch `cron_advert` lines and the `adverts_*` fields
 of `/stats`. To turn it off, set the variable to `off` or delete it, and
-deploy.
+start `deploy` the same way.
 
 ## Expected failure modes
 
@@ -805,10 +807,52 @@ the instance down with `scripts/teardown.sh drill`.
 ## Deploying safely
 
 `scripts/deploy.sh` applies the migrations, then deploys the Worker
-(ADR-0015). The deploy workflow runs it only for `main`'s tip with green CI
-on that commit, from a push or a CI run started by hand on `main`
-(ADR-0018, ADR-0025). Order matters, because of what can fail between
-the two steps.
+(ADR-0015). The deploy workflow runs it only for a release tag: an annotated
+`vX.Y.Z` on `main`'s first-parent history, with green CI on that commit
+(ADR-0029, ADR-0018, ADR-0025). A merge to `main` deploys nothing, so `main`
+may be ahead of production, and the version that replies carry names the
+deployed code. The daily `prod-smoke` check runs `scripts/smoke.sh` from
+`main` against the release in production, so a change to `smoke.sh` must stay
+compatible with that release until the next one is deployed. Order matters,
+because of what can fail between the two steps.
+
+**Releasing.**
+1. A release pull request moves `[workspace.package] version` in `Cargo.toml`
+   and writes the notes.
+2. It is merged, and CI passes on the merge commit.
+3. The owner pushes an annotated tag `vX.Y.Z` on that commit, with git or the
+   API (`git tag -a vX.Y.Z -m vX.Y.Z <commit> && git push origin vX.Y.Z`).
+   Never through GitHub's "Create a new release" form: it is expected to make a
+   lightweight tag, and the gate refuses one. CI runs on the tag, and the
+   deploy follows when it passes. The run summary records the tag, the commit
+   and the Worker version deployed.
+4. If the deploy is refused, fails or is cancelled, fix the cause (a
+   cancelled one, replaced by a newer pending deploy, has none), then start
+   `deploy` by hand from `main` (Actions → deploy → Run workflow) with the
+   `tag` input. Re-running the old run would replay it with `main` as it was
+   then.
+5. Once the deploy and its smoke check have succeeded, publish the GitHub
+   Release from the tag. A run that skipped the deploy because the
+   configuration was missing is not a release.
+
+Every code change needs a release; an urgent fix is a patch release, one
+release pull request and one tag. A change of variables, such as
+`GWC_ADVERTISE`, needs only a run of `deploy` started by hand for the
+deployed tag, with `rollback` set when that tag is lower than the highest.
+
+**Release tags.** The ruleset `release-tags` (`refs/tags/v*`: no deletion, no
+update, no non-fast-forward, no bypass actor) is in place before the first tag
+deploys, so a tag cannot be moved. A mistaken high tag such as `v9.0.0` blocks
+the automatic deploy of every lower version. To remove it, switch the ruleset
+off, delete the tag, and switch the ruleset on again. Deploying is the owner's
+alone because the owner is the only writer: anyone with write access can push
+a tag, start the workflow or re-run a deploy, and so can a GitHub App with
+write access. A deploy key with write access can push a tag, and CI and the
+deploy follow, but the key does not itself start or re-run a workflow: that
+takes a token with Actions write access. Before anyone else gets write access,
+restrict tag creation to the owner with a separate ruleset, add required
+reviewers to the `production` environment, and review who may start or re-run
+the workflow.
 
 **Schema changes are expand, then contract.** A migration lands while the
 previous Worker is still serving, and stays if the new Worker never
@@ -821,7 +865,19 @@ deploys. So every migration must work with the Worker already running:
 - **Contract** in a later release, once no deployed code reads the old shape
   any more: dropping or renaming a column, tightening a CHECK.
 
-Migrations are frozen once released (`migrations/SHA256SUMS`): a mistake is
+A migration reaches production with the next release deployed, possibly
+with the migrations of several releases at once. So every prefix of a
+release's migrations must work with the Worker serving production at that
+moment:
+- a failed migration leaves the earlier ones applied (Cloudflare D1), and the
+  old Worker keeps running;
+- this includes the data the new Worker writes, not only the schema;
+- a release may skip an undeployed release only when these conditions still
+  hold;
+- before a release contracts the schema, check that production no longer runs
+  code that needs the old shape.
+
+Migrations are frozen once merged (`migrations/SHA256SUMS`): a mistake is
 fixed by a new migration, never by editing one.
 
 **When the migrations succeed but the deploy fails** (permissions, Custom
@@ -837,11 +893,20 @@ expand-only migrations keep safe. Fix the cause and run the deploy again.
   (below), then investigate.
 
 **Rolling back.** The Worker and the database roll back separately:
-- **The Worker:** Workers & Pages → gwc-edge → Deployments, then roll back to
-  an earlier version, or `wrangler rollback`. Cloudflare keeps the 100 most
-  recent versions. "Resources connected to your Worker will not be changed
-  during a rollback": D1 keeps its schema and data, so the older code must
-  still work with them. Expand-only migrations guarantee that.
+- **The Worker, with a build:** start `deploy` by hand from `main` with an
+  older tag as `tag` and `rollback` set (ADR-0029). That tag's `deploy.sh`
+  finds no migration to apply, so its Worker runs against the newer schema and
+  data. It is safe only when both are still compatible with it. The run does
+  not check this, and a rollback past a release that contracted the schema is
+  not supported. The rolled-back tag stays the highest, so any new CI run on
+  it would deploy it again: its CI is not re-run, and the way forward is a new
+  patch release.
+- **The Worker alone, without a build:** Workers & Pages → gwc-edge →
+  Deployments, then roll back to an earlier version, or `wrangler rollback`.
+  Cloudflare keeps the 100 most recent versions. "Resources connected to your
+  Worker will not be changed during a rollback": D1 keeps its schema and data,
+  so the older code must still work with them. Expand-only migrations
+  guarantee that.
 - **The schema:** never by reverting a migration file. Write a new migration
   that undoes the change, as a forward step.
 - **The data:** D1 Time Travel restores the whole database to a minute in
@@ -869,19 +934,47 @@ of rebuilding.
 None of this runs automatically: restores, exports and rollbacks are
 operator actions.
 
-**Deploy refused by the gate** (ADR-0018). The step "main's tip, with
-green CI?" fails with an `::error::` saying why:
-- **CI still `in_progress` or `queued`:** wait for it, then run the deploy
-  workflow again by hand on `main`.
-- **CI failed or was cancelled, or there is no CI run on main** for the
-  commit: fix CI. A commit pushed while Actions was disabled, or brought in
-  by a fork sync that started nothing, never got a run: run the `ci`
-  workflow by hand on `main` (ADR-0025); a green run starts the deploy.
+**Deploy refused by the gate** (ADR-0018, ADR-0029). The step "release tag
+with green CI?" fails with an `::error::` saying why:
+- **The tag name is not `vMAJOR.MINOR.PATCH`** (decimal, no leading zeroes), or
+  the `tag` input is empty or mistyped: start `deploy` again with the right
+  name.
+- **The tag does not exist:** create it with git as an annotated tag on the
+  release commit, and push it.
+- **The tag is lightweight, or points at a tag:** a lightweight tag comes from
+  GitHub's "Create a new release" form. A tag cannot be moved while the
+  ruleset is on (see "Release tags" above), so a wrong one is replaced by a
+  new patch release.
+- **The tag is on another commit than the CI run's** (automatic runs only):
+  first check which commit the tag names now
+  (`git ls-remote origin 'refs/tags/vX.Y.Z^{}'`) and why it is not the one CI
+  tested. The ruleset keeps a tag from moving, so the tag was deleted and
+  recreated while the ruleset was off, or the CI run was one started by hand on
+  a branch of that name.
+  Start `deploy` by hand only when the commit the tag names is the one to
+  release; the gate then checks CI on that commit.
+- **The commit is not on `main`'s first-parent history within 1,000 steps,
+  counting the tip as the first:** it is unmerged, a merged branch's own
+  commit, or too far back. Tag the merge commit on `main`.
+- **The `Cargo.toml` version differs from the tag,** or the gate cannot read
+  `[workspace.package] version`: the release pull request did not move the
+  version. Publish a new patch release.
+- **CI is missing, `in_progress` or `queued`, failed or cancelled on that
+  commit:** the gate never waits. Wait for CI or fix it, then start `deploy`
+  by hand. A commit that never got a run, such as one pushed while Actions was
+  disabled, needs the `ci` workflow started by hand on the tag (ADR-0025); a
+  green run starts the deploy.
+- **A higher release tag exists:** only the highest tag deploys on its own.
+  To deploy a lower one on purpose, start `deploy` by hand with `rollback`
+  set. A mistaken high tag blocks every lower one until it is removed (see
+  "Release tags").
 - **GitHub API unavailable:** the gate fails closed; run it again later.
-- **A ref other than `main`:** only `main` deploys.
-
-A notice "no longer the tip of main" is not a failure: the newer commit's
-own run deploys it.
+  When the message names one of the gate's limits instead (more than 50
+  history requests, more than 1,000 CI runs for the commit, 10,000 tags or
+  more), running it again does not help. For the history limit, tag a newer
+  release commit on `main`.
+- **A ref other than `main`, or an event other than a green push or manual CI
+  run of this repository:** only `main`'s workflow deploys.
 
 **Deploy fails.** The `deploy` workflow stops at the first failing step of
 `scripts/deploy.sh`.
@@ -898,6 +991,6 @@ own run deploys it.
   The script retries for two minutes first, since a new Custom Domain takes
   a moment to answer.
 
-**A migration changed after release.** CI fails at "migrations are frozen":
+**A migration changed after it was merged.** CI fails at "migrations are frozen":
 an existing file under `migrations/` no longer matches `SHA256SUMS`. Revert
 it and add a new `000N_*.sql` instead (ADR-0015).

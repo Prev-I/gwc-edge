@@ -1,7 +1,8 @@
 # ADR-0025: A CI run started by hand on main counts for the deploy gate
 
 **Status:** accepted, 2026-11-14 (pull request #34). Amends ADR-0018 (which
-CI runs count).
+CI runs count). Amended by ADR-0029 (2026-12-21): a fork deploys a release tag
+of its own repository, and a run started by hand on a tag counts too.
 
 ## Context
 Someone who wants their own instance can fork this repository and deploy it

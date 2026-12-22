@@ -17,5 +17,7 @@ operator, but a flaw in the code itself is welcome here, whichever instance you 
 ## Supported versions
 
 Fixes go into `main` and the next release only; older releases are not patched. The production
-instance deploys `main` once CI passes on it, so a fix reaches it shortly after it is merged. If
-you run your own instance, update it to the latest release, or sync your fork with `main`.
+instance deploys release tags only, so a fix reaches it with the next release: the maintainer
+tags it, and the deploy follows once CI passes on the tag. A merge alone does not deploy. If you
+run your own instance, update it to the latest release (deploy its tag, as the README describes),
+or sync your fork with `main` and deploy a release of your own.

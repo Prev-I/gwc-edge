@@ -3,7 +3,9 @@
 **Status:** accepted, 2026-10-24. Amended by ADR-0018 (2026-10-24): every
 deploy requires green CI on the exact commit. Amended by ADR-0021
 (2026-11-28): the render also sets `ADVERTISE`, from the optional variable
-`GWC_ADVERTISE`.
+`GWC_ADVERTISE`. Amended by ADR-0029 (2026-12-21): the workflow deploys only
+release tags, and "backward compatible for one deploy" becomes the rule for
+every prefix of a release's migrations.
 
 ## Context
 `wrangler.jsonc` is committed and shared by everyone who deploys the cache.
