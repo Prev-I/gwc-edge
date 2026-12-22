@@ -1,6 +1,6 @@
 # ADR-0029: Production deploys from release tags
 
-**Status:** proposed, 2026-12-21. Amends ADR-0015 (when the workflow
+**Status:** accepted, 2026-12-22 (proposed 2026-12-21). Amends ADR-0015 (when the workflow
 deploys, and its "backward compatible for one deploy" consequence),
 ADR-0018 (what the gate checks, and how the gate is run) and ADR-0025 (how
 a fork deploys).
