@@ -9,7 +9,7 @@ version = "0.7.1"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-repository = "https://github.com/Prev-I/gwc-edge"
+repository = "https://github.com/gnutella2-community/gwc-edge"
 
 [workspace.dependencies]
 gwc-core = { path = "crates/gwc-core" }

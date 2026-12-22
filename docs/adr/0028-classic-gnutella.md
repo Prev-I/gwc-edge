@@ -1,6 +1,6 @@
 # ADR-0028: Opt-in Gnutella hosts over HTTP
 
-**Status:** accepted, 2026-12-21, for [#50](https://github.com/Prev-I/gwc-edge/issues/50),
+**Status:** accepted, 2026-12-21, for [#50](https://github.com/gnutella2-community/gwc-edge/issues/50),
 released in 0.7.0 switched off. Switching G1 on follows
 ["Before switching G1 on"](#before-switching-g1-on). Amends ADR-0002, ADR-0006, ADR-0012 and ADR-0024. No UDP, GWC1 output or redirects.
 
@@ -34,7 +34,7 @@ with the redeploy once runs already dispatched finish
 unchanged.
 
 Note, 2026-12-22: the owner accepted gate 2 (*Before switching G1 on*) on
-that run's results ([#64](https://github.com/Prev-I/gwc-edge/pull/64)).
+that run's results ([#64](https://github.com/gnutella2-community/gwc-edge/pull/64)).
 Gates 3 (the Gnutonium 2.3.0 test) and 4 (the soak) remain. The decision is
 unchanged.
 
