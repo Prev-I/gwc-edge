@@ -305,12 +305,24 @@ const FETCH = {
         if (!Number.isSafeInteger(total) || total < 0) throw new Error(`the CI run count is ${total}`);
         if (total > MAX_RUNS) throw new Error(`${total} CI runs for the commit, more than the ${MAX_RUNS} the API lists`);
       }
+      // A count that changes between pages means the list moved under the
+      // reads: a run may have been skipped while another was read twice.
+      if (body.total_count !== total) {
+        throw new Error(`the CI run count changed from ${total} to ${body.total_count} between pages`);
+      }
       if (body.workflow_runs.length === 0 && runs.length < total) {
         throw new Error(`the CI run list ends at ${runs.length} of ${total}`);
       }
       runs.push(...body.workflow_runs);
     }
     if (runs.length !== total) throw new Error(`read ${runs.length} CI runs of ${total}`);
+    // Every run read once: a repeated id stands in for a run the pages missed.
+    const ids = new Set();
+    for (const r of runs) {
+      if (!Number.isSafeInteger(r?.id) || r.id <= 0) throw new Error(`a CI run has no valid id: ${r?.id}`);
+      ids.add(r.id);
+    }
+    if (ids.size !== total) throw new Error(`read ${ids.size} distinct CI runs of ${total}`);
     return runs;
   },
   // Every page of the tag list, until a short one.

@@ -20,7 +20,9 @@ const MERGE = sha(0x8888);
 
 const cargo = (version = "1.2.3") => `[workspace]\nresolver = "3"\n\n[workspace.package]\nversion = "${version}"\nedition = "2024"\n`;
 const file = (text) => ({ type: "file", encoding: "base64", content: Buffer.from(text).toString("base64") });
+let nextRunId = 1;
 const ciRun = (over) => ({
+  id: nextRunId++,
   head_sha: COMMIT,
   head_branch: TAG,
   event: "push",
@@ -508,6 +510,20 @@ test("runs the API will not list in full refuse", async () => {
   refused(await run({ runs: Array.from({ length: 150 }, () => ciRun()), runsTotal: 230 }), /ends at 150 of 230/);
   refused(await run({ runs: Array.from({ length: 150 }, () => ciRun()), runsTotal: 120 }), /read 150 CI runs of 120/);
   refused(await run({ runs: [], runsTotal: 3 }), /ends at 0 of 3/);
+  // A run read twice stands in for one the pages missed: the list moved between reads.
+  {
+    const list = Array.from({ length: 200 }, (_, i) => ciRun({ event: "pull_request", head_branch: "feature", run_number: 100 + i }));
+    const w2 = world({ runs: list });
+    w2.set(path.runs(COMMIT, 2), { total_count: 200, workflow_runs: [list[99], ...list.slice(101, 200)] });
+    refused(await run(w2), /read 199 distinct CI runs of 200/);
+    const w3 = world({ runs: list });
+    w3.set(path.runs(COMMIT, 2), { total_count: 201, workflow_runs: list.slice(100, 200) });
+    refused(await run(w3), /count changed from 200 to 201/);
+  }
+  // A run without a usable id cannot be told apart from another.
+  for (const id of [undefined, null, 0, -1, 1.5, "3"]) {
+    refused(await run({ runs: [ciRun({ id })] }), /no valid id/);
+  }
   // No runs at all is an answer, and refuses by its own reason.
   refused(await run({ runs: [] }), /no CI run/);
   // A total that is not a count.
