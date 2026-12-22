@@ -2,7 +2,9 @@
 
 **Status:** accepted, 2026-10-24, after an external engineering review.
 Amends ADR-0015 (the deploy workflow's gate). Amended by ADR-0025
-(2026-11-14): a CI run started by hand on `main` counts too.
+(2026-11-14): a CI run started by hand on `main` counts too. Amended by
+ADR-0029 (2026-12-21): the gate checks a release tag instead of `main`'s tip,
+and is run from `main`'s own copy.
 
 ## Context
 `deploy.yml` deploys in two ways:

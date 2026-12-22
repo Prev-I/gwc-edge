@@ -64,20 +64,42 @@ a GitHub account.
    GitHub Free allows environments on public repositories, which a fork of
    this one is.
 5. **Set the zone settings** by hand ([Zone settings](#3-zone-settings)).
-6. **Run the `ci` workflow by hand on `main`** (Actions → ci → Run workflow).
-   When it passes, `deploy` starts on its own: it creates the D1 database,
-   applies the migrations, deploys the Worker and runs the smoke check. A
-   manual run of `deploy` alone is refused until CI has passed on that
-   commit (ADR-0018, ADR-0025).
+6. **Run `ci` on a release tag.** `deploy` follows only a release tag: an
+   annotated `vMAJOR.MINOR.PATCH` on a commit of `main` whose
+   `Cargo.toml` version is the tag's (ADR-0029). When `ci` passes on the tag,
+   `deploy` starts on its own: it creates the D1 database, applies the
+   migrations, deploys the Worker and runs the smoke check. A manual run of
+   `deploy` alone is refused until CI has passed on that commit
+   (ADR-0018, ADR-0025). Which tag depends on your fork:
+   - **Your `main` is upstream's, and the fork has the release tags:** run
+     `ci` by hand on the tag (Actions → ci → Run workflow, choosing the tag
+     under "Use workflow from"). This needs only the browser.
+   - **Your `main` has commits of its own:** a sync brings upstream's changes
+     in through a merge commit whose first parent is yours, so upstream's
+     release commits are off your first-parent history and the gate refuses
+     their tags. Tag your own commit, as in the next case.
+   - **The fork has no release tag, or you want your own:** create an
+     annotated tag with git or the API on a commit of your `main` whose
+     workspace version matches it, and push it; the push starts `ci`:
+
+     ```bash
+     git tag -a v0.7.0 -m v0.7.0 <commit> && git push origin v0.7.0
+     ```
+
+     Never create it through GitHub's "Create a new release" form: it makes a
+     lightweight tag, which the gate refuses.
 7. **Enable `prod-smoke`** in the Actions tab: scheduled workflows stay
    disabled in a fork until you enable them. It reports a failure by opening
    an issue, so make sure Issues are enabled (Settings → General →
    Features).
-8. **To update,** use **Sync fork** on the fork's page. GitHub does not
-   document whether a sync starts the fork's `ci`; if no run appears, run
-   `ci` by hand on `main` again. GitHub also disables scheduled workflows
-   after 60 days without activity in a public repository: re-enable
-   `prod-smoke` when that happens.
+8. **To update,** use **Sync fork** on the fork's page, then deploy the new
+   release as in step 6. GitHub does not document whether creating or syncing
+   a fork copies upstream's tags, so an update may need git: fetch the tag
+   from upstream and push it to your fork, which starts `ci`
+   (`git fetch <upstream> tag v0.7.1 && git push origin v0.7.1`). A sync
+   deploys nothing by itself. GitHub also disables scheduled workflows after
+   60 days without activity in a public repository: re-enable `prod-smoke`
+   when that happens.
 
 The Worker and the D1 database are both named `gwc-edge`: if your
 Cloudflare account already has a Worker or a D1 database of that name used
@@ -191,13 +213,22 @@ scripts/smoke.sh --prod http://gwc.example.org/
 
 This is the path a fork takes ([Run your own](#run-your-own-from-a-fork)).
 
-`.github/workflows/deploy.yml` deploys `main` after CI passes on it, or when
-started by hand on `main`. Either way it first checks, through the GitHub
-API, that the commit is `main`'s tip and that CI passed on that exact commit
-(ADR-0018):
-- a commit that is no longer the tip is skipped, so a slow CI run cannot
-  roll production back;
-- a commit whose CI failed, is still running or never ran is refused.
+`.github/workflows/deploy.yml` deploys a release tag after `ci` passes on it,
+or when started by hand from `main` with the tag as its `tag` input. A merge
+to `main` deploys nothing (ADR-0029). Either way the gate, `main`'s own
+`scripts/ci-gate.mjs`, first checks through the GitHub API that:
+- the tag is an annotated `vMAJOR.MINOR.PATCH` that points directly at a
+  commit;
+- the commit is on `main`'s first-parent history (the last 1,000 commits) and
+  its `Cargo.toml` version is the tag's;
+- CI passed on that exact commit (ADR-0018, ADR-0025);
+- the tag is the highest release version. A run started by hand with
+  `rollback` set may deploy a lower one.
+
+Anything else, or no evidence, fails the run; the gate never waits. The
+workflow then deploys that commit with its own `scripts/deploy.sh`, at the
+tool versions its own `mise.toml` pins. Releasing and rolling back are in
+`docs/operations.md`, "Deploying safely".
 
 In the repository settings:
 1. **Create an environment `production`** (Settings → Environments), with
@@ -216,6 +247,13 @@ In the repository settings:
    lets the cron advertise this cache to verified caches that do not list
    it (ADR-0021); unset, or `off`, is the default. Any other value fails the
    deploy.
+4. **Protect the release tags** before the first tag deploys: a tag ruleset on
+   `refs/tags/v*` that forbids deletion, update and non-fast-forward, with no
+   bypass actor. Anyone with write access can push a tag or start the
+   workflow, and the tagged commit's scripts run with the production token.
+   Until the owner is the only writer, restrict tag creation to the owner
+   too, and add required reviewers to the `production` environment
+   (ADR-0029).
 
 `.github/workflows/prod-smoke.yml` runs `smoke.sh --prod` every day. When it
 fails it opens an issue labelled `prod-smoke` (Issues must be enabled), or

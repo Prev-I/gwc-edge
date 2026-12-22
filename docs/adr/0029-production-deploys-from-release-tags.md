@@ -23,7 +23,7 @@ a fork deploys).
 Releases already exist as a separate step. A release pull request moves the
 workspace version and writes the notes. After it is merged, the owner pushes
 an annotated tag `vX.Y.Z` on the merge commit and publishes a GitHub Release
-from it. Tags `v0.4.1` to `v0.6.1` all follow this pattern. The Shareaza
+from it. Tags `v0.4.1` to `v0.7.0` all follow this pattern. The Shareaza
 fork already builds its releases from `v*.*.*` tags. There, a tag ruleset
 keeps release tags from being moved or deleted.
 
@@ -234,12 +234,13 @@ triggers and concurrency settings and no code:
   - The Cloudflare dashboard and `wrangler rollback` still roll back the
     Worker alone, without a build (`docs/operations.md`).
 - **Cutover.**
-  - Tags `v0.4.1` to `v0.6.1` carry the old workflows and do not deploy on
+  - Tags `v0.4.1` to `v0.7.0` carry the old workflows and do not deploy on
     push. Their commits have green CI from pushes to `main`, so the gate
     accepts them in a run started by hand.
   - Whether their trees still deploy with the new workflow is checked
-    before the cutover on `v0.6.1`: install the tools as the new workflow
-    does, with `main`'s mise version, then run `deploy.sh --dry-run`.
+    before the cutover on `v0.7.0`, the highest tag: install the tools as the
+    new workflow does, with `main`'s mise version, then run
+    `deploy.sh --dry-run`.
   - The first automatic deploy is the first release whose tag carries the
     new `ci.yml` trigger.
   - The cutover records the production commit and the migrations applied.
