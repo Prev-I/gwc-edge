@@ -24,9 +24,11 @@ on:
   workflow_run:
     workflows: [ci]
     types: [completed]
-    # Release tag names only: runs for main, pull requests and other branches
-    # never start a deploy run. A pull request from a branch named like a tag
-    # passes this filter, and the job's `if` skips it.
+    # Names that start like a release tag: runs for main and for most other
+    # branches never start a deploy run. The filter is loose: it also matches a
+    # branch named like v1feature, and a pull request from a branch named like a
+    # tag. The job's `if` skips a pull request, and the gate refuses a CI run
+    # started by hand on such a branch, since its name is no release tag.
     branches: ["v[0-9]*"]
   workflow_dispatch:
     inputs:
@@ -75,8 +77,8 @@ jobs:
       GWC_CANONICAL_URL: ${{ vars.GWC_CANONICAL_URL }}
       GWC_ADVERTISE: ${{ vars.GWC_ADVERTISE }}
     steps:
-      # The secrets reach only this step, the deploy step and the one that reads
-      # the deployment back, not the tool installers in between.
+      # The secrets reach only this step and the deploy step, not the tool
+      # installers in between.
       - name: configured?
         id: configured
         env:
@@ -131,26 +133,32 @@ jobs:
           version: ${{ env.MISE_VERSION }}
           install_args: rust node npm:wrangler cargo:worker-build
       # The tagged commit's own scripts, with the production token (ADR-0029).
+      # Wrangler appends one JSON record per line of what it did to
+      # WRANGLER_OUTPUT_FILE_PATH, whichever command writes it: the summary
+      # reads the Worker version of this very deploy from its `deploy` record,
+      # not the newest deployment the account lists by then.
       - if: steps.gate.outputs.deploy == 'true'
         name: migrate, deploy, check as Shareaza
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-output.ndjson
         run: scripts/deploy.sh
+      # No secrets here: it reads the file the step above wrote.
       - if: steps.gate.outputs.deploy == 'true'
         name: record the tag, the commit and the Worker version
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           TAG: ${{ steps.gate.outputs.tag }}
           SHA: ${{ steps.gate.outputs.sha }}
+          WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-output.ndjson
         run: |
           # The deploy has succeeded; a failed lookup must not turn it red.
-          version=$(wrangler deployments list --json -c wrangler.deploy.json |
-            node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
-              const deployments = JSON.parse(s);
-              console.log(deployments[deployments.length - 1].versions.map((v) => v.version_id).join(" "));
-            })') || version="unknown (the lookup failed)"
+          version=$(node -e '
+            const records = require("node:fs").readFileSync(process.argv[1], "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+            const id = records.filter((r) => r.type === "deploy").at(-1)?.version_id;
+            if (!/^[0-9a-f-]{8,64}$/i.test(id ?? "")) process.exit(1);
+            console.log(id);
+          ' "$WRANGLER_OUTPUT_FILE_PATH" 2>/dev/null) || version="unknown (no deploy record)"
           {
             echo "## Deployed"
             echo "- tag: \`$TAG\`"
