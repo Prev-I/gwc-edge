@@ -31,11 +31,25 @@ export const CI_WORKFLOW = "ci.yml";
 /** The CI run events that count: a push, or a run started by hand. */
 export const COUNTED_EVENTS = ["push", "workflow_dispatch"];
 
-/** How far down main's first-parent history a release commit may be. */
+/** How far down main's first-parent history a release commit may be: steps of the walk. */
 export const WALK_LIMIT = 1000;
 const PAGE = 100;
-/** A hard stop for the tag list, so a runaway listing fails instead of looping. */
+/**
+ * API requests the history walk may make. A commit list is in date order and
+ * holds the commits of merged branches, so the first parents the walk needs can
+ * be many pages apart. A walk that needs more refuses.
+ */
+const MAX_HISTORY_REQUESTS = 50;
+/** The most results the workflow runs API lists, however many match (GitHub's search limit). */
+const MAX_RUNS = 1000;
+/**
+ * A hard stop for the tag list, so a runaway listing fails instead of looping.
+ * The page that would end a list of exactly MAX_TAG_PAGES * PAGE (10,000) tags
+ * is never read, so a list that long or longer refuses.
+ */
 const MAX_TAG_PAGES = 100;
+/** The largest reply `gh api` may print: a page of 100 workflow runs is some 1 MiB (as g1-drill-io.mjs). */
+const MAX_REPLY_BYTES = 64 * 1024 * 1024;
 
 const SHA = /^[0-9a-f]{40}$/;
 // Decimal components without leading zeroes (ADR-0029, condition 1).
@@ -56,11 +70,41 @@ export function compareVersions(a, b) {
 }
 
 /**
+ * Whether a TOML value, the text after `key =`, is complete on its line: every
+ * string, array and inline table it opens is closed there. A trailing comment
+ * is fine. A multi-line string is refused for the whole file before this runs.
+ */
+function closedOnLine(value) {
+  let depth = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value[i];
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < value.length && value[j] !== c) j += c === '"' && value[j] === "\\" ? 2 : 1;
+      if (j >= value.length) return false;
+      i = j;
+    } else if (c === "#") {
+      break;
+    } else if (c === "[" || c === "{") {
+      depth += 1;
+    } else if (c === "]" || c === "}") {
+      depth -= 1;
+      if (depth < 0) return false;
+    }
+  }
+  return depth === 0;
+}
+
+/**
  * `[workspace.package] version` of a Cargo.toml (ADR-0029, condition 5), or
- * null. Narrow on purpose: it takes only a plain `version = "X.Y.Z"` line in
- * the one `[workspace.package]` table and returns null on anything else it does
- * not recognise (multi-line strings, a header it cannot read, a second table or
- * key, an inherited or inline version, a pre-release).
+ * null. Narrow on purpose: Cargo may read the table differently from a reader
+ * that is not a TOML parser (a key in quotes, a value that goes on over several
+ * lines and hides a line that looks like `version = ...`), so inside the one
+ * `[workspace.package]` table it takes only blank lines, comments and plain
+ * `bare_key = value` lines whose value ends on the line, and it returns null on
+ * anything else it does not recognise (a quoted or dotted key, a value left
+ * open, a multi-line string, a header it cannot read, a second table or
+ * version key, an inherited or inline version, a pre-release).
  */
 export function workspaceVersion(text) {
   if (typeof text !== "string" || /"""|'''/.test(text)) return null;
@@ -75,26 +119,15 @@ export function workspaceVersion(text) {
       if (inTable) tables += 1;
       continue;
     }
-    if (!inTable || !/^\s*"?version\b/.test(line)) continue;
-    const m = /^version\s*=\s*"((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))"\s*(?:#.*)?$/.exec(line);
+    if (!inTable || /^\s*(?:#.*)?$/.test(line)) continue;
+    const kv = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.*)$/.exec(line);
+    if (!kv || !closedOnLine(kv[2]) || /^(?:#.*)?$/.test(kv[2])) return null;
+    if (kv[1] !== "version") continue;
+    const m = /^"((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))"\s*(?:#.*)?$/.exec(kv[2]);
     if (!m || version !== null) return null;
     version = m[1];
   }
   return tables === 1 ? version : null;
-}
-
-/**
- * Follow first parents from `tip` through `parents` (sha -> first parent, or
- * null for a root) and say whether `target` is on that path, within `limit`
- * commits. A commit that is not in `parents` ends the walk.
- */
-export function onFirstParentPath(tip, parents, target, limit = WALK_LIMIT) {
-  let at = tip;
-  for (let seen = 0; seen < limit && at; seen += 1) {
-    if (at === target) return true;
-    at = parents.get(at);
-  }
-  return false;
 }
 
 const refuse = (reason) => ({ deploy: false, reason });
@@ -151,10 +184,10 @@ export function decide(f) {
     return refuse(`tag ${tag} is on ${sha}, but the CI run that started this deploy tested ${f.trigger.sha}`);
   }
 
-  // 4. On main's first-parent history, within WALK_LIMIT commits of its tip.
+  // 4. On main's first-parent history, within WALK_LIMIT steps of its tip.
   if (f.history === undefined) return need("history");
   if (f.history !== true) {
-    return refuse(`${sha} is not on main's first-parent history (the last ${WALK_LIMIT} commits)`);
+    return refuse(`${sha} is not on main's first-parent history (its first ${WALK_LIMIT} steps from the tip)`);
   }
 
   // 5. The workspace version at that commit is the tag's.
@@ -166,7 +199,11 @@ export function decide(f) {
   }
 
   // 6. CI passed on that exact commit. The latest counted run decides, and the
-  // gate never waits for one.
+  // gate never waits for one. A run counts when it is of that commit, of a push
+  // or a run started by hand, and of main or of a ref named like the tag. The
+  // last test is on the branch name alone, so a run started by hand on a branch
+  // that is named like the tag counts too. It is of the tag's own commit, so it
+  // ran the same ci.yml on the same code: it cannot change what deploys.
   if (f.runs === undefined) return need("runs");
   const counted = f.runs.filter(
     (r) =>
@@ -175,11 +212,20 @@ export function decide(f) {
       (r.head_branch === "main" || r.head_branch === tag),
   );
   if (counted.length === 0) return refuse(`no CI run on main or on ${tag} for ${sha}`);
+  // The order of the runs is the evidence: every counted run has to carry it.
+  const positive = (n) => Number.isSafeInteger(n) && n > 0;
+  if (!counted.every((r) => positive(r.run_number) && positive(r.run_attempt))) {
+    return refuse(`a CI run for ${sha} has no valid run number and attempt, so the latest cannot be told`);
+  }
   const latest = counted.reduce((a, b) =>
     b.run_number > a.run_number || (b.run_number === a.run_number && b.run_attempt > a.run_attempt)
       ? b
       : a,
   );
+  const same = counted.filter((r) => r.run_number === latest.run_number && r.run_attempt === latest.run_attempt);
+  if (same.some((r) => r.status !== latest.status || r.conclusion !== latest.conclusion)) {
+    return refuse(`CI run ${latest.run_number} attempt ${latest.run_attempt} for ${sha} is listed with conflicting results`);
+  }
   if (latest.status !== "completed") return refuse(`CI on ${sha} is still ${latest.status}`);
   if (latest.conclusion !== "success") return refuse(`CI on ${sha} concluded ${latest.conclusion}`);
 
@@ -211,33 +257,62 @@ export function decide(f) {
 const FETCH = {
   tagRef: (f, api) => api(`repos/${f.repo}/git/ref/tags/${f.tag}`),
   tagObject: (f, api) => api(`repos/${f.repo}/git/tags/${f.tagRef.object.sha}`),
-  // main's tip is read first, then the commits are listed from that very SHA,
-  // so a push meanwhile cannot shift the pages. Pages are read until the walk
-  // finds the commit, the history ends, or WALK_LIMIT commits are in.
+  // main's tip is read first, by its exact ref, and the walk follows first
+  // parents from it, WALK_LIMIT steps at most. A commit list holds the commits
+  // of merged branches too, so the steps are counted apart from the pages: the
+  // list is read from a commit only when the walk reaches one it has not seen,
+  // and every list starts at that commit, from which the history cannot shift.
   history: async (f, api) => {
-    const sha = f.tagObject.object.sha;
-    const tip = (await api(`repos/${f.repo}/commits/main`))?.sha;
-    if (!SHA.test(tip ?? "")) throw new Error(`main's tip is unknown: ${tip}`);
-    const parents = new Map();
-    for (let n = 1; n <= WALK_LIMIT / PAGE; n += 1) {
-      const page = await api(`repos/${f.repo}/commits?sha=${tip}&per_page=${PAGE}&page=${n}`);
-      if (!Array.isArray(page)) throw new Error("the commit list is not a list");
-      for (const c of page) parents.set(c.sha, c.parents?.[0]?.sha ?? null);
-      if (onFirstParentPath(tip, parents, sha) || page.length < PAGE) break;
+    const target = f.tagObject.object.sha;
+    const main = await api(`repos/${f.repo}/git/ref/heads/main`);
+    if (main?.ref !== "refs/heads/main" || main.object?.type !== "commit" || !SHA.test(main.object.sha ?? "")) {
+      throw new Error("main's tip is unknown");
     }
-    return onFirstParentPath(tip, parents, sha);
+    const parents = new Map(); // sha -> first parent, or null for a root
+    let requests = 0;
+    let at = main.object.sha;
+    for (let step = 1; step <= WALK_LIMIT && at; step += 1) {
+      if (at === target) return true;
+      if (!parents.has(at)) {
+        if (requests >= MAX_HISTORY_REQUESTS) throw new Error(`more than ${MAX_HISTORY_REQUESTS} requests for main's history`);
+        requests += 1;
+        const page = await api(`repos/${f.repo}/commits?sha=${at}&per_page=${PAGE}`);
+        if (!Array.isArray(page)) throw new Error("the commit list is not a list");
+        for (const c of page) parents.set(c.sha, c.parents?.[0]?.sha ?? null);
+        if (!parents.has(at)) throw new Error(`the commit list from ${at} does not hold it`);
+      }
+      at = parents.get(at);
+    }
+    return false;
   },
   cargoToml: async (f, api) => {
     const file = await api(`repos/${f.repo}/contents/Cargo.toml?ref=${f.tagObject.object.sha}`);
     return file?.encoding === "base64" ? Buffer.from(file.content, "base64").toString("utf8") : "";
   },
-  // No branch filter, and no event filter: the decision keeps the runs that count.
-  runs: async (f, api) =>
-    (
-      await api(
-        `repos/${f.repo}/actions/workflows/${CI_WORKFLOW}/runs?head_sha=${f.tagObject.object.sha}&per_page=${PAGE}`,
-      )
-    )?.workflow_runs,
+  // No branch filter, and no event filter: the decision keeps the runs that
+  // count. Every page, until the runs read are the total the API counts: the
+  // gate needs the highest run number among them, and nothing orders the pages
+  // for it. A total over MAX_RUNS is more than the API will list.
+  runs: async (f, api) => {
+    const base = `repos/${f.repo}/actions/workflows/${CI_WORKFLOW}/runs?head_sha=${f.tagObject.object.sha}&per_page=${PAGE}`;
+    const runs = [];
+    let total;
+    for (let n = 1; total === undefined || runs.length < total; n += 1) {
+      const body = await api(`${base}&page=${n}`);
+      if (!Array.isArray(body?.workflow_runs)) throw new Error("the CI run list is not a list");
+      if (total === undefined) {
+        total = body.total_count;
+        if (!Number.isSafeInteger(total) || total < 0) throw new Error(`the CI run count is ${total}`);
+        if (total > MAX_RUNS) throw new Error(`${total} CI runs for the commit, more than the ${MAX_RUNS} the API lists`);
+      }
+      if (body.workflow_runs.length === 0 && runs.length < total) {
+        throw new Error(`the CI run list ends at ${runs.length} of ${total}`);
+      }
+      runs.push(...body.workflow_runs);
+    }
+    if (runs.length !== total) throw new Error(`read ${runs.length} CI runs of ${total}`);
+    return runs;
+  },
   // Every page of the tag list, until a short one.
   tags: async (f, api) => {
     const names = [];
@@ -247,7 +322,7 @@ const FETCH = {
       names.push(...page.map((t) => t.name));
       if (page.length < PAGE) return names;
     }
-    throw new Error(`more than ${MAX_TAG_PAGES} pages of tags`);
+    throw new Error(`${MAX_TAG_PAGES * PAGE} tags or more: the tag list is not read to its end`);
   },
 };
 
@@ -272,7 +347,7 @@ export async function gate({ event, ref, repo, tag, rollback, trigger, api }) {
 /** `gh api`, authenticated by GH_TOKEN. A 404 is null: the thing is not there. */
 function ghApi(path) {
   try {
-    return JSON.parse(execFileSync("gh", ["api", path], { encoding: "utf8", stdio: "pipe" }));
+    return JSON.parse(execFileSync("gh", ["api", path], { encoding: "utf8", stdio: "pipe", maxBuffer: MAX_REPLY_BYTES }));
   } catch (e) {
     if (/HTTP 404/.test(e.stderr ?? "")) return null;
     throw e;
@@ -296,7 +371,8 @@ async function main() {
     appendFileSync(env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);
   }
   if (!result.deploy) {
-    console.log(`::error::Not deployed: ${result.reason}`);
+    // One line: the annotation ends at a newline, and a failed `gh api` puts its HTTP status on a second one.
+    console.log(`::error::Not deployed: ${result.reason.replace(/\s*[\r\n]+\s*/g, " ").trim()}`);
     process.exit(1);
   }
   console.log(result.reason);
