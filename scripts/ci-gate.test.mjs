@@ -634,7 +634,7 @@ test("two counted runs with the same number and attempt but other results refuse
   refused(await run({ runs: [ciRun({ conclusion: "failure" }), ciRun()] }), /conflicting/);
   refused(await run({ runs: [ciRun(), ciRun({ status: "in_progress", conclusion: null })] }), /conflicting/);
   refused(await run({ runs: [ciRun(), ciRun({ status: "queued" })] }), /conflicting/);
-  // The same run listed twice is one run, and a tie below the latest does not matter.
+  // Two runs with the same number, attempt and result do not conflict, and a tie below the latest does not matter.
   assert.equal((await run({ runs: [ciRun(), ciRun()] })).deploy, true);
   const tie = [ciRun({ run_number: 6 }), ciRun({ run_number: 6, conclusion: "failure" })];
   assert.equal((await run({ runs: [...tie, ciRun({ run_number: 8 })] })).deploy, true);

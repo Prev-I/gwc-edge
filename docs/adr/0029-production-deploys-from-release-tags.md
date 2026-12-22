@@ -48,8 +48,8 @@ and a commit that was never merged could leave the gate out. A
   - `deploy.yml` keeps its `workflow_run` trigger on CI. Its `branches`
     filter changes from `main` to release tag names, so runs for `main`
     and for ordinary branches never start a deploy run. A run whose branch
-    name passes the filter starts one, and the job's `if` and the gate stop
-    it.
+    name passes the filter starts one, and the job's `if` and the gate
+    decide whether it goes on (condition 6).
   - A merge to `main` therefore runs CI only.
   - The workflow can also be started by hand from `main`, with an input
     `tag` and an input `rollback` (default false).
