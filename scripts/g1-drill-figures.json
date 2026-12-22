@@ -1,0 +1,419 @@
+{
+  "_about": "Rows read and written on a local D1 by each step of the abuse drill's cases, with the drill's own fixtures; scripts/g1-drill-meter.mjs writes it. The cron figures are the eviction statement's, and for the recount the three reconcile statements together.",
+  "provenance": {
+    "evict": "6f0f68f6e5749e42e244854d1746d05c17d8e04d4baa26f3a24c8dd163dd519d",
+    "queue_hubs": "d056a1fc068fabba72ce1d56b2fd213e917c5f97bd0166cf9a88cc6cc6d41f01",
+    "update_statements": "f750e30059cced4ae258979657924c28283a37dc71ee0bc438c440f3c16a1834",
+    "admission_source": "1d7351304fe50de9d588ecdaf7b43d197ed94a02de80688be7734b316d7aaff8",
+    "update_rs": "832b8fbbe8cfa6905245bcf06a3e4310b0a693e044ff918b246e1065e7c5fd28",
+    "migrations": "47dacdeb36ca29633a9a5b2615e3dbe76d5a75972822d52c59ea0ac85f6803ea",
+    "fixtures": "a0917d17d54faa19abe10b1317db4fad68b72e875277db7d7b3810d0fdebe97f",
+    "meter": "e6c458437ac3b8e514332709bdd419ea32b2d9389a56334a9b6bd99322230f33",
+    "entry": "0187422396f97da9864a17a04998b748690daad5797c158027508ec632be68b8"
+  },
+  "figures": {
+    "global-refusal/combined": {
+      "reads": 3,
+      "writes": 0,
+      "statements": [
+        {
+          "db": "G1_DB",
+          "sql": "select case when c.n is null then 2 when c.n < 24 then (select count(*) from caches where source_group=?) < 3 else 0 end as room from (select 1) left join counts c on c.k = 'caches'",
+          "n": 1,
+          "r": 1,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select case when h.n is null or u.n is null then 2 when h.n < 64 and u.n < 12 then (select count(*) from hubs where ip >= ? and ip < rtrim(?,'.') || '/' and (status <> 'dead' or last_seen > coalesce(last_checked, 0))) < 2 else 0 end as room from (select 1) left join counts h on h.k = 'hubs_live' left join counts u on u.k = 'hubs_unverified'",
+          "n": 1,
+          "r": 2,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select port, status, source, last_seen, last_checked, failures from hubs where ip = ?",
+          "n": 1,
+          "r": 0,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select url, null as died from caches where host = ? union all select url, died from dead_caches where url = ?",
+          "n": 1,
+          "r": 0,
+          "w": 0
+        }
+      ]
+    },
+    "prefix-caps/combined": {
+      "reads": 8,
+      "writes": 0,
+      "statements": [
+        {
+          "db": "G1_DB",
+          "sql": "select case when c.n is null then 2 when c.n < 24 then (select count(*) from caches where source_group=?) < 3 else 0 end as room from (select 1) left join counts c on c.k = 'caches'",
+          "n": 1,
+          "r": 4,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select case when h.n is null or u.n is null then 2 when h.n < 64 and u.n < 12 then (select count(*) from hubs where ip >= ? and ip < rtrim(?,'.') || '/' and (status <> 'dead' or last_seen > coalesce(last_checked, 0))) < 2 else 0 end as room from (select 1) left join counts h on h.k = 'hubs_live' left join counts u on u.k = 'hubs_unverified'",
+          "n": 1,
+          "r": 4,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select port, status, source, last_seen, last_checked, failures from hubs where ip = ?",
+          "n": 1,
+          "r": 0,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select url, null as died from caches where host = ? union all select url, died from dead_caches where url = ?",
+          "n": 1,
+          "r": 0,
+          "w": 0
+        }
+      ]
+    },
+    "prefix-caps/url": {
+      "reads": 4,
+      "writes": 0,
+      "statements": [
+        {
+          "db": "G1_DB",
+          "sql": "select case when c.n is null then 2 when c.n < 24 then (select count(*) from caches where source_group=?) < 3 else 0 end as room from (select 1) left join counts c on c.k = 'caches'",
+          "n": 1,
+          "r": 4,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select url, null as died from caches where host = ? union all select url, died from dead_caches where url = ?",
+          "n": 1,
+          "r": 0,
+          "w": 0
+        }
+      ]
+    },
+    "prefix-caps/host": {
+      "reads": 4,
+      "writes": 0,
+      "statements": [
+        {
+          "db": "G1_DB",
+          "sql": "select case when h.n is null or u.n is null then 2 when h.n < 64 and u.n < 12 then (select count(*) from hubs where ip >= ? and ip < rtrim(?,'.') || '/' and (status <> 'dead' or last_seen > coalesce(last_checked, 0))) < 2 else 0 end as room from (select 1) left join counts h on h.k = 'hubs_live' left join counts u on u.k = 'hubs_unverified'",
+          "n": 1,
+          "r": 4,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select port, status, source, last_seen, last_checked, failures from hubs where ip = ?",
+          "n": 1,
+          "r": 0,
+          "w": 0
+        }
+      ]
+    },
+    "admission/empty": {
+      "reads": 18,
+      "writes": 7,
+      "statements": [
+        {
+          "db": "G1_DB",
+          "sql": "insert into caches (url, host, status, submitted_by, first_seen, source_group) select ?, ?, 'pending', ?, ?, ? where (select count(*) < 24 and count(*) filter (where url = ? collate nocase) = 0 and count(*) filter (where host = ?) < 3 and count(*) filter (where source_group = ?) < 3 from caches) on conflict (url) do nothing",
+          "n": 1,
+          "r": 3,
+          "w": 3
+        },
+        {
+          "db": "G1_DB",
+          "sql": "insert into hubs (ip, port, status, source, vendor, version, leaves, max_leaves, up_since, first_seen, last_seen) select ?, ?, 'unverified', 'update', ?, ?, ?, ?, ?, ?, ? where true and (select n from counts where k = 'hubs_live') < 64 and (select n from counts where k = 'hubs_unverified') < 12 and (select count(*) from hubs where ip >= ? and ip < rtrim(?,'.') || '/' and (status <> 'dead' or last_seen > coalesce(last_checked, 0))) < 2 on conflict (ip) do nothing",
+          "n": 1,
+          "r": 6,
+          "w": 1
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select case when c.n is null then 2 when c.n < 24 then (select count(*) from caches where source_group=?) < 3 else 0 end as room from (select 1) left join counts c on c.k = 'caches'",
+          "n": 1,
+          "r": 1,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select case when h.n is null or u.n is null then 2 when h.n < 64 and u.n < 12 then (select count(*) from hubs where ip >= ? and ip < rtrim(?,'.') || '/' and (status <> 'dead' or last_seen > coalesce(last_checked, 0))) < 2 else 0 end as room from (select 1) left join counts h on h.k = 'hubs_live' left join counts u on u.k = 'hubs_unverified'",
+          "n": 1,
+          "r": 3,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select port, status, source, last_seen, last_checked, failures from hubs where ip = ?",
+          "n": 1,
+          "r": 0,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select url, null as died from caches where host = ? union all select url, died from dead_caches where url = ?",
+          "n": 1,
+          "r": 0,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "update counts set n=n+1 where k in ('hubs_live','hubs_unverified') and changes()=1",
+          "n": 1,
+          "r": 4,
+          "w": 2
+        },
+        {
+          "db": "G1_DB",
+          "sql": "update counts set n=n+1 where k='caches' and changes()=1",
+          "n": 1,
+          "r": 1,
+          "w": 1
+        }
+      ]
+    },
+    "admission/slash24-full": {
+      "reads": 4,
+      "writes": 0,
+      "statements": [
+        {
+          "db": "G1_DB",
+          "sql": "select case when h.n is null or u.n is null then 2 when h.n < 64 and u.n < 12 then (select count(*) from hubs where ip >= ? and ip < rtrim(?,'.') || '/' and (status <> 'dead' or last_seen > coalesce(last_checked, 0))) < 2 else 0 end as room from (select 1) left join counts h on h.k = 'hubs_live' left join counts u on u.k = 'hubs_unverified'",
+          "n": 1,
+          "r": 4,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select port, status, source, last_seen, last_checked, failures from hubs where ip = ?",
+          "n": 1,
+          "r": 0,
+          "w": 0
+        }
+      ]
+    },
+    "concentrated/before": {
+      "reads": 132,
+      "writes": 0,
+      "statements": [
+        {
+          "db": "G1_DB",
+          "sql": "select case when h.n is null or u.n is null then 2 when h.n < 64 and u.n < 12 then (select count(*) from hubs where ip >= ? and ip < rtrim(?,'.') || '/' and (status <> 'dead' or last_seen > coalesce(last_checked, 0))) < 2 else 0 end as room from (select 1) left join counts h on h.k = 'hubs_live' left join counts u on u.k = 'hubs_unverified'",
+          "n": 1,
+          "r": 132,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select port, status, source, last_seen, last_checked, failures from hubs where ip = ?",
+          "n": 1,
+          "r": 0,
+          "w": 0
+        }
+      ]
+    },
+    "concentrated/run1": {
+      "reads": 1178,
+      "writes": 100,
+      "statements": [
+        {
+          "db": "G1_DB",
+          "sql": "with crowded as materialized (select p, (select printf('%019d%019d%s', failures, coalesce(last_checked, first_seen), ip) from hubs where ip >= p and ip < rtrim(p, '.') || '/' and status = 'dead' and last_seen <= coalesce(last_checked, 0) order by 1 desc limit 1 offset 7) as cut from (select rtrim(ip, '0123456789') as p from hubs where status = 'dead' and last_seen <= coalesce(last_checked, 0) group by p having count(*) > 8)) delete from hubs where ip in (select ip from hubs, crowded where ip >= p and ip < rtrim(p, '.') || '/' and status = 'dead' and last_seen <= coalesce(last_checked, 0) and printf('%019d%019d%s', failures, coalesce(last_checked, first_seen), ip) < cut union select ip from (select ip from hubs where status = 'dead' and last_seen <= coalesce(last_checked, 0) order by failures asc, coalesce(last_checked, first_seen) asc limit min(100, max(0, (select count(*) from hubs where status = 'dead' and last_seen <= coalesce(last_checked, 0)) - 128))) limit 100)",
+          "n": 1,
+          "r": 1178,
+          "w": 100
+        }
+      ]
+    },
+    "concentrated/after1": {
+      "reads": 32,
+      "writes": 0,
+      "statements": [
+        {
+          "db": "G1_DB",
+          "sql": "select case when h.n is null or u.n is null then 2 when h.n < 64 and u.n < 12 then (select count(*) from hubs where ip >= ? and ip < rtrim(?,'.') || '/' and (status <> 'dead' or last_seen > coalesce(last_checked, 0))) < 2 else 0 end as room from (select 1) left join counts h on h.k = 'hubs_live' left join counts u on u.k = 'hubs_unverified'",
+          "n": 1,
+          "r": 32,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select port, status, source, last_seen, last_checked, failures from hubs where ip = ?",
+          "n": 1,
+          "r": 0,
+          "w": 0
+        }
+      ]
+    },
+    "concentrated/run2": {
+      "reads": 258,
+      "writes": 20,
+      "statements": [
+        {
+          "db": "G1_DB",
+          "sql": "with crowded as materialized (select p, (select printf('%019d%019d%s', failures, coalesce(last_checked, first_seen), ip) from hubs where ip >= p and ip < rtrim(p, '.') || '/' and status = 'dead' and last_seen <= coalesce(last_checked, 0) order by 1 desc limit 1 offset 7) as cut from (select rtrim(ip, '0123456789') as p from hubs where status = 'dead' and last_seen <= coalesce(last_checked, 0) group by p having count(*) > 8)) delete from hubs where ip in (select ip from hubs, crowded where ip >= p and ip < rtrim(p, '.') || '/' and status = 'dead' and last_seen <= coalesce(last_checked, 0) and printf('%019d%019d%s', failures, coalesce(last_checked, first_seen), ip) < cut union select ip from (select ip from hubs where status = 'dead' and last_seen <= coalesce(last_checked, 0) order by failures asc, coalesce(last_checked, first_seen) asc limit min(100, max(0, (select count(*) from hubs where status = 'dead' and last_seen <= coalesce(last_checked, 0)) - 128))) limit 100)",
+          "n": 1,
+          "r": 258,
+          "w": 20
+        }
+      ]
+    },
+    "concentrated/after2": {
+      "reads": 12,
+      "writes": 0,
+      "statements": [
+        {
+          "db": "G1_DB",
+          "sql": "select case when h.n is null or u.n is null then 2 when h.n < 64 and u.n < 12 then (select count(*) from hubs where ip >= ? and ip < rtrim(?,'.') || '/' and (status <> 'dead' or last_seen > coalesce(last_checked, 0))) < 2 else 0 end as room from (select 1) left join counts h on h.k = 'hubs_live' left join counts u on u.k = 'hubs_unverified'",
+          "n": 1,
+          "r": 12,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select port, status, source, last_seen, last_checked, failures from hubs where ip = ?",
+          "n": 1,
+          "r": 0,
+          "w": 0
+        }
+      ]
+    },
+    "eviction/run": {
+      "reads": 942,
+      "writes": 12,
+      "statements": [
+        {
+          "db": "G1_DB",
+          "sql": "with crowded as materialized (select p, (select printf('%019d%019d%s', failures, coalesce(last_checked, first_seen), ip) from hubs where ip >= p and ip < rtrim(p, '.') || '/' and status = 'dead' and last_seen <= coalesce(last_checked, 0) order by 1 desc limit 1 offset 7) as cut from (select rtrim(ip, '0123456789') as p from hubs where status = 'dead' and last_seen <= coalesce(last_checked, 0) group by p having count(*) > 8)) delete from hubs where ip in (select ip from hubs, crowded where ip >= p and ip < rtrim(p, '.') || '/' and status = 'dead' and last_seen <= coalesce(last_checked, 0) and printf('%019d%019d%s', failures, coalesce(last_checked, first_seen), ip) < cut union select ip from (select ip from hubs where status = 'dead' and last_seen <= coalesce(last_checked, 0) order by failures asc, coalesce(last_checked, first_seen) asc limit min(100, max(0, (select count(*) from hubs where status = 'dead' and last_seen <= coalesce(last_checked, 0)) - 128))) limit 100)",
+          "n": 1,
+          "r": 942,
+          "w": 12
+        }
+      ]
+    },
+    "recycle/run": {
+      "reads": 64,
+      "writes": 1,
+      "statements": [
+        {
+          "db": "G1_DB",
+          "sql": "with crowded as materialized (select p, (select printf('%019d%019d%s', failures, coalesce(last_checked, first_seen), ip) from hubs where ip >= p and ip < rtrim(p, '.') || '/' and status = 'dead' and last_seen <= coalesce(last_checked, 0) order by 1 desc limit 1 offset 7) as cut from (select rtrim(ip, '0123456789') as p from hubs where status = 'dead' and last_seen <= coalesce(last_checked, 0) group by p having count(*) > 8)) delete from hubs where ip in (select ip from hubs, crowded where ip >= p and ip < rtrim(p, '.') || '/' and status = 'dead' and last_seen <= coalesce(last_checked, 0) and printf('%019d%019d%s', failures, coalesce(last_checked, first_seen), ip) < cut union select ip from (select ip from hubs where status = 'dead' and last_seen <= coalesce(last_checked, 0) order by failures asc, coalesce(last_checked, first_seen) asc limit min(100, max(0, (select count(*) from hubs where status = 'dead' and last_seen <= coalesce(last_checked, 0)) - 128))) limit 100)",
+          "n": 1,
+          "r": 64,
+          "w": 1
+        }
+      ]
+    },
+    "no-counter/missing": {
+      "reads": 1,
+      "writes": 0,
+      "statements": [
+        {
+          "db": "G1_DB",
+          "sql": "select case when h.n is null or u.n is null then 2 when h.n < 64 and u.n < 12 then (select count(*) from hubs where ip >= ? and ip < rtrim(?,'.') || '/' and (status <> 'dead' or last_seen > coalesce(last_checked, 0))) < 2 else 0 end as room from (select 1) left join counts h on h.k = 'hubs_live' left join counts u on u.k = 'hubs_unverified'",
+          "n": 1,
+          "r": 1,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select port, status, source, last_seen, last_checked, failures from hubs where ip = ?",
+          "n": 1,
+          "r": 0,
+          "w": 0
+        }
+      ]
+    },
+    "no-counter/cap": {
+      "reads": 2,
+      "writes": 0,
+      "statements": [
+        {
+          "db": "G1_DB",
+          "sql": "select case when h.n is null or u.n is null then 2 when h.n < 64 and u.n < 12 then (select count(*) from hubs where ip >= ? and ip < rtrim(?,'.') || '/' and (status <> 'dead' or last_seen > coalesce(last_checked, 0))) < 2 else 0 end as room from (select 1) left join counts h on h.k = 'hubs_live' left join counts u on u.k = 'hubs_unverified'",
+          "n": 1,
+          "r": 2,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select port, status, source, last_seen, last_checked, failures from hubs where ip = ?",
+          "n": 1,
+          "r": 0,
+          "w": 0
+        }
+      ]
+    },
+    "no-counter/recount": {
+      "reads": 15,
+      "writes": 1,
+      "statements": [
+        {
+          "db": "G1_DB",
+          "sql": "update counts set n = t.c from (select count(*) as c from caches) as t where counts.k = 'caches' and counts.n <> t.c",
+          "n": 1,
+          "r": 3,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "update counts set n=t.c from (select count(*) as c from hubs where (status <> 'dead' or last_seen > coalesce(last_checked, 0)) and (status = 'dead' or (status = 'unverified' and last_checked is null))) as t where counts.k='hubs_unverified' and counts.n<>t.c",
+          "n": 1,
+          "r": 6,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "update counts set n=t.c from (select count(*) as c from hubs where (status <> 'dead' or last_seen > coalesce(last_checked, 0))) as t where counts.k='hubs_live' and counts.n<>t.c",
+          "n": 1,
+          "r": 6,
+          "w": 1
+        }
+      ]
+    },
+    "no-counter/repaired": {
+      "reads": 13,
+      "writes": 3,
+      "statements": [
+        {
+          "db": "G1_DB",
+          "sql": "insert into hubs (ip, port, status, source, vendor, version, leaves, max_leaves, up_since, first_seen, last_seen) select ?, ?, 'unverified', 'update', ?, ?, ?, ?, ?, ?, ? where true and (select n from counts where k = 'hubs_live') < 64 and (select n from counts where k = 'hubs_unverified') < 12 and (select count(*) from hubs where ip >= ? and ip < rtrim(?,'.') || '/' and (status <> 'dead' or last_seen > coalesce(last_checked, 0))) < 2 on conflict (ip) do nothing",
+          "n": 1,
+          "r": 6,
+          "w": 1
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select case when h.n is null or u.n is null then 2 when h.n < 64 and u.n < 12 then (select count(*) from hubs where ip >= ? and ip < rtrim(?,'.') || '/' and (status <> 'dead' or last_seen > coalesce(last_checked, 0))) < 2 else 0 end as room from (select 1) left join counts h on h.k = 'hubs_live' left join counts u on u.k = 'hubs_unverified'",
+          "n": 1,
+          "r": 3,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "select port, status, source, last_seen, last_checked, failures from hubs where ip = ?",
+          "n": 1,
+          "r": 0,
+          "w": 0
+        },
+        {
+          "db": "G1_DB",
+          "sql": "update counts set n=n+1 where k in ('hubs_live','hubs_unverified') and changes()=1",
+          "n": 1,
+          "r": 4,
+          "w": 2
+        }
+      ]
+    }
+  }
+}
