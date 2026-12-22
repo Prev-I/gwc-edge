@@ -229,6 +229,38 @@ test("a production dry run with G1 leaves no real id in the render", (t) => {
   assert.doesNotMatch(cfg, new RegExp(id(2)));
 });
 
+test("GWC_METER=1 deploys the meter entry of an instance, and nothing else changes: not the commands, not the render", (t) => {
+  const plain = scratch(t, drill);
+  assert.equal(plain.deploy(id(5), drillEnv).status, 0);
+  const metered = scratch(t, drill);
+  const result = metered.deploy(id(5), { ...drillEnv, GWC_METER: "1" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(metered.calls(), plain.calls().map((c) => (c.startsWith("deploy ") ? c.replace("deploy ", "deploy scripts/g1-meter-worker.mjs ") : c)));
+  assert.equal(readFileSync(join(metered.dir, CFG), "utf8"), readFileSync(join(plain.dir, CFG), "utf8"), "the render is untouched");
+  const dry = scratch(t, drill);
+  assert.equal(dry.deploy(id(5), { ...drillEnv, GWC_METER: "1" }, ["--dry-run"]).status, 0);
+  assert.deepEqual(dry.calls(), [`deploy scripts/g1-meter-worker.mjs --dry-run -c ${CFG} ${E} --outdir target/wrangler-dist`]);
+});
+
+for (const [what, env, message] of [
+  ["without GWC_INSTANCE", { GWC_INSTANCE: undefined, GWC_PRODUCTION_URL: undefined, GWC_CANONICAL_URL: "http://gwc.example.org/", GWC_METER: "1" }, /GWC_METER is set without GWC_INSTANCE/],
+  ["set to 0", { GWC_METER: "0" }, /GWC_METER must be 1/],
+  ["empty", { GWC_METER: "" }, /GWC_METER must be 1/],
+  ["a path", { GWC_METER: "scripts/other.mjs" }, /GWC_METER must be 1/],
+]) {
+  for (const mode of ["deploy", "dry run"]) {
+    test(`GWC_METER ${what} is refused in a ${mode} before any wrangler call`, (t) => {
+      const { deploy, calls } = scratch(t, drill);
+      const merged = { ...drillEnv, ...env };
+      for (const k of Object.keys(merged)) if (merged[k] === undefined) delete merged[k];
+      const result = deploy(id(5), merged, mode === "dry run" ? ["--dry-run"] : []);
+      assert.equal(result.status, 2, result.stderr);
+      assert.match(result.stderr, message);
+      assert.deepEqual(calls(), []);
+    });
+  }
+}
+
 // Refusals: every one stops before the first wrangler call.
 const refusals = [
   ["an empty GWC_INSTANCE", { GWC_INSTANCE: "" }, /GWC_INSTANCE is set but empty/],

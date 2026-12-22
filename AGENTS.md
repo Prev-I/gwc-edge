@@ -117,7 +117,9 @@ every deploy.
   degrading (ADR-0030).
 - **Exactly one `console_log!` line per request** (`gwc_core::log::RequestLine`),
   on every path, and never the requester's IP. D1 errors add one error-level
-  line by statement name (ADR-0009).
+  line by statement name (ADR-0009). The one exception is the meter entry of a
+  test instance (`GWC_METER=1`, `docs/operations.md`), which adds a marker line
+  per invocation and one per D1 statement.
 
 - **Logic goes in `gwc-core`.** Anything testable without the Workers runtime
   (parsing, formatting, validation, handshake parsing, time math) belongs there,
