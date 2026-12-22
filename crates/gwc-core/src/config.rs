@@ -277,6 +277,23 @@ mod tests {
     }
 
     #[test]
+    fn the_shipped_wrangler_configs_deny_crux_and_foxy() {
+        // Shareaza fails a whole reply on a host line whose vendor is Foxy, so
+        // the shipped configs deny it beside CRUX (ADR-0028, before G1 is on).
+        for cfg in [
+            include_str!("../../../wrangler.jsonc"),
+            include_str!("../../../wrangler.no-d1.jsonc"),
+        ] {
+            let value = cfg
+                .split("\"CLIENT_DENYLIST\": \"")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .expect("CLIENT_DENYLIST in a shipped wrangler config");
+            assert_eq!(parse_denylist(value), ["CRUX", "FOXY"]);
+        }
+    }
+
+    #[test]
     fn advertise_is_on_only_for_on() {
         let base = ("CANONICAL_URL", "http://gwc.example.org/");
         assert!(!Config::from_vars(vars(&[base])).unwrap().advertise);
