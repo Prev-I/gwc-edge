@@ -633,6 +633,16 @@ mod tests {
     }
 
     #[test]
+    fn candidates_beyond_the_room_left_are_dropped_oldest_first() {
+        let offered = [
+            (a("8.8.4.4:6346"), Some(NOW - 900)),
+            (a("9.9.9.9:6346"), Some(NOW - 60)),
+            (a("1.1.1.1:6346"), Some(NOW - 600)),
+        ];
+        assert_eq!(candidates(offered, NOW, 1), [(a("9.9.9.9:6346"), NOW - 60)]);
+    }
+
+    #[test]
     fn a_cache_is_deleted_at_its_third_failed_ping_in_a_row() {
         assert_eq!(after_ping(0, None), CacheAction::Failed { failures: 1 });
         assert_eq!(after_ping(1, None), CacheAction::Failed { failures: 2 });

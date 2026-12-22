@@ -21,6 +21,7 @@
 //! | base + 13 | base + 11's reply with a Skulls pong |
 //! | base + 14 | base + 11's replies with a `Content-Length` (the advertisement's body with no line end, so the length decides it), then the connection held open for 20 s |
 //! | base + 15 | base + 11's reply with no `Content-Length`, then the connection held open for 20 s |
+//! | base + 16 | a full hub like base + 1 that offers two fresh candidates (`4.2.3.1`, then the older `4.2.3.3`) |
 //!
 //! base + 4 is left closed, for a connection that is refused.
 
@@ -33,6 +34,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// private address is never taken.
 const FRESH_CANDIDATE: &str = "4.2.3.1:6346";
 
+/// The second fresh candidate of the hub at base + 16, older than the first.
+const FRESH_CANDIDATE_OLDER: &str = "4.2.3.3:6346";
+
 /// What a port answers with, given the request's header block.
 type Behaviour = fn(&[u8]) -> Vec<u8>;
 
@@ -41,7 +45,7 @@ fn main() {
         .nth(1)
         .and_then(|p| p.parse().ok())
         .expect("usage: fake_peer <base-port>");
-    let behaviours: [(u16, Behaviour); 15] = [
+    let behaviours: [(u16, Behaviour); 16] = [
         (0, hub_ok),
         (1, hub_full),
         (2, |_| leaf()),
@@ -57,6 +61,7 @@ fn main() {
         (13, |r| advertised(r, "Skulls 0.3.6", false, false)),
         (14, |r| advertised(r, "fake-cache 1.0", false, true)),
         (15, |r| advertised(r, "fake-cache 1.0", false, false)),
+        (16, hub_full_two_fresh),
     ];
     let mut threads = Vec::new();
     for (offset, reply) in behaviours {
@@ -69,7 +74,7 @@ fn main() {
             }
         }));
     }
-    println!("fake_peer: listening on 127.0.0.1:{base}..{}", base + 15);
+    println!("fake_peer: listening on 127.0.0.1:{base}..{}", base + 16);
     for t in threads {
         let _ = t.join();
     }
@@ -113,6 +118,15 @@ fn hub_ok(request: &[u8]) -> Vec<u8> {
 }
 
 fn hub_full(request: &[u8]) -> Vec<u8> {
+    full_hub_offering(request, false)
+}
+
+/// `hub_full`, with a second fresh candidate ten minutes old.
+fn hub_full_two_fresh(request: &[u8]) -> Vec<u8> {
+    full_hub_offering(request, true)
+}
+
+fn full_hub_offering(request: &[u8], two_fresh: bool) -> Vec<u8> {
     if String::from_utf8_lossy(request).contains("Accept: application/x-gnutella-packets\r\n") {
         return b"GNUTELLA/0.6 503 Maximum connections reached\r\nX-Ultrapeer: True\r\n\r\n"
             .to_vec();
@@ -120,13 +134,18 @@ fn hub_full(request: &[u8]) -> Vec<u8> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    let older = if two_fresh {
+        format!("{FRESH_CANDIDATE_OLDER} {},", minute(now - 600))
+    } else {
+        String::new()
+    };
     format!(
         "GNUTELLA/0.6 503 Maximum connections reached\r\n\
          User-Agent: Shareaza 2.7.10.6\r\n\
          Accept: application/x-gnutella2\r\n\
          Content-Type: application/x-gnutella2\r\n\
          X-Ultrapeer: True\r\n\
-         X-Try-Hubs: {FRESH_CANDIDATE} {},4.2.3.2:6346 {},192.168.1.1:6346 {}\r\n\
+         X-Try-Hubs: {FRESH_CANDIDATE} {},{older}4.2.3.2:6346 {},192.168.1.1:6346 {}\r\n\
          \r\n",
         minute(now - 300),
         minute(now - 2 * 86_400),
