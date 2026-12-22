@@ -231,8 +231,8 @@ to `main` deploys nothing (ADR-0029). Either way the gate, `main`'s own
 `scripts/ci-gate.mjs`, first checks through the GitHub API that:
 - the tag is an annotated `vMAJOR.MINOR.PATCH` that points directly at a
   commit;
-- the commit is on `main`'s first-parent history (within 1,000 first parents
-  of its tip) and its `Cargo.toml` version is the tag's;
+- the commit is on `main`'s first-parent history (within 1,000 steps,
+  counting the tip as the first) and its `Cargo.toml` version is the tag's;
 - CI passed on that exact commit (ADR-0018, ADR-0025);
 - the tag is the highest release version. A run started by hand with
   `rollback` set may deploy a lower one.

@@ -46,8 +46,10 @@ and a commit that was never merged could leave the gate out. A
     it, so no deploy follows.
 - **Only a release tag deploys.**
   - `deploy.yml` keeps its `workflow_run` trigger on CI. Its `branches`
-    filter changes from `main` to release tag names, so runs for pull
-    requests and branches never start a deploy run.
+    filter changes from `main` to release tag names, so runs for `main`
+    and for ordinary branches never start a deploy run. A run whose branch
+    name passes the filter starts one, and the job's `if` and the gate stop
+    it.
   - A merge to `main` therefore runs CI only.
   - The workflow can also be started by hand from `main`, with an input
     `tag` and an input `rollback` (default false).
@@ -99,10 +101,14 @@ Missing evidence or an API failure fails the job (fail closed).
    number, then the highest attempt, as in ADR-0018. Counted runs are a push
    of the tag, a push to `main`, a run started by hand on `main` (ADR-0025)
    and a run started by hand on the tag (this ADR). The gate lists the runs
-   for the commit without a branch filter and keeps only those. It reads
-   every page, refuses when the pages do not add up to the total the API
-   counts or the total is above the 1,000 the API lists, and refuses when a
-   counted run lacks a valid run number or attempt.
+   for the commit without a branch filter and keeps only those. A run
+   started by hand on a branch named like the tag cannot be told apart from
+   one on the tag and counts too: it ran the same `ci.yml` on the same
+   commit. The gate reads every page, and refuses when the pages do not add
+   up to the total the API counts, when that total changes between pages,
+   when a run is read twice or has no valid id, or when the total is above
+   the 1,000 the API lists. It refuses when a counted run lacks a valid run
+   number or attempt.
    - Missing, queued, running, failed or cancelled CI refuses the deploy at
      once. The gate never waits.
 7. The tag is the highest release version among all the repository's tags.
@@ -259,7 +265,7 @@ triggers and concurrency settings and no code:
   - an absent or deleted tag, and an empty or malformed `tag` input;
   - a lightweight tag, a tag of a tag, and a tag whose commit differs from
     the CI run's;
-  - a CI run on a branch named like a release tag;
+  - a CI run of a pull request from a branch named like a release tag;
   - a run from a `pull_request` event or from another repository;
   - a tag on an unmerged commit, a tag on a merged branch's own commit, and
     a version mismatch;

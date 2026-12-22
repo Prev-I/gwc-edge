@@ -953,8 +953,8 @@ with green CI?" fails with an `::error::` saying why:
   a branch of that name.
   Start `deploy` by hand only when the commit the tag names is the one to
   release; the gate then checks CI on that commit.
-- **The commit is not on `main`'s first-parent history, or is more than 1,000
-  first parents behind its tip:** it is unmerged, a merged branch's own
+- **The commit is not on `main`'s first-parent history within 1,000 steps,
+  counting the tip as the first:** it is unmerged, a merged branch's own
   commit, or too far back. Tag the merge commit on `main`.
 - **The `Cargo.toml` version differs from the tag,** or the gate cannot read
   `[workspace.package] version`: the release pull request did not move the
@@ -969,6 +969,10 @@ with green CI?" fails with an `::error::` saying why:
   set. A mistaken high tag blocks every lower one until it is removed (see
   "Release tags").
 - **GitHub API unavailable:** the gate fails closed; run it again later.
+  When the message names one of the gate's limits instead (more than 50
+  history requests, more than 1,000 CI runs for the commit, 10,000 tags or
+  more), running it again does not help. For the history limit, tag a newer
+  release commit on `main`.
 - **A ref other than `main`, or an event other than a green push or manual CI
   run of this repository:** only `main`'s workflow deploys.
 
