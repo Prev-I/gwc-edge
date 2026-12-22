@@ -792,8 +792,8 @@ the instance down with `scripts/teardown.sh drill`.
 - **Tests.** The drill's tests are offline: the D1 executor, wrangler, curl,
   the tail and the clock are fakes, the fixtures run on an in-memory SQLite
   (`node:sqlite`, a SQLite build that may differ from D1's; the fixtures test
-  prints its
-  `sqlite_version()` and runs cargo with `--offline`), and `wrangler` and
+  prints its `sqlite_version()` and runs cargo with `--offline`, so the crates
+  must be fetched first: CI runs `cargo fetch --locked`), and `wrangler` and
   `curl` shims first on `PATH` (behind the fakes of the tests that replace it)
   record any real call, through an environment variable, and exit 99; the
   suite fails if one was ever called.

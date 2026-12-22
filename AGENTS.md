@@ -91,7 +91,7 @@ cargo test --workspace
 cargo llvm-cov -p gwc-core --summary-only --fail-under-lines 90
 GWC_CANONICAL_URL=http://gwc.example.org/ scripts/deploy.sh --dry-run   # render + bundle, no upload (see below)
 scripts/wasm-size.sh                 # after a build: the module within its byte budget
-node --test 'scripts/*.test.mjs'
+node --test 'scripts/*.test.mjs'          # after cargo fetch --locked: the drill fixtures run cargo --offline
 rustfmt --check --edition 2024 fuzz/fuzz_targets/*.rs   # fuzz/ is outside the workspace
 scripts/fuzz.sh --replay             # every committed fuzz input once (CI); scripts/fuzz.sh 60 to fuzz
 wrangler d1 migrations apply DB --local   # local development only; the scripts below use their own state
