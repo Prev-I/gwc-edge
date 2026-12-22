@@ -106,16 +106,19 @@ repository variable, and the hourly `g1-guard` workflow turns it off when a
 daily quota is projected to run out, so the soak does not depend on anyone's
 computer.
 
-**Before switching G1 on.** Production runs the highest release tag: a
-rollback leaves a lower tag running, and the guard's switch-off deploys the
-highest one. Gates 2 and 3 are accepted, and the release that carries the
-`CRUX,FOXY` denylist is the one to switch G1 on with.
+**Before switching G1 on.** Production runs the highest release tag that
+passes the deploy gate, and the guard's switch-off deploys that one again: a
+rollback by hand to a lower tag would be undone by it. Gates 2 and 3 are
+accepted, and the release that carries the `CRUX,FOXY` denylist is the one to
+switch G1 on with.
 
 **Switching G1 on**, in this order:
 1. **Create the database.** With the owner's own wrangler login:
-   `wrangler d1 create gwc-edge-g1`. The name is fixed: `deploy.sh` finds
-   the database by it and applies the migrations to it at the next deploy.
-   Note its id (`wrangler d1 list --json`, or the dashboard).
+   `wrangler d1 create gwc-edge-g1 --update-config=false`. The flag keeps
+   wrangler from writing the id into `wrangler.jsonc`, which stays a template
+   (ADR-0015). The name is fixed: `deploy.sh` finds the database by it and
+   applies the migrations to it at the next deploy. Note its id
+   (`wrangler d1 list --json`, or the dashboard).
 2. **Create the analytics token.** Cloudflare dashboard, API tokens, a custom
    token with one permission: Account, Account Analytics, Read. Account
    resources: this account only. No zone permission and no write permission:
@@ -125,13 +128,18 @@ highest one. Gates 2 and 3 are accepted, and the release that carries the
    Secrets, not the `production` environment's): `CLOUDFLARE_ANALYTICS_TOKEN`,
    the token, and `CLOUDFLARE_ACCOUNT_ID`, the same account id the deploy
    secret holds.
-4. **Set the repository variable** `GWC_G1_DATABASE_ID` to the id from step 1.
-   From now on the guard runs every hour, and the next deploy turns G1 on.
+4. **Set the repository variable** `GWC_G1_DATABASE_ID` to the id from step 1:
+   a repository variable, not a variable of the `production` environment. The
+   guard runs outside that environment (an hourly run must leave no
+   deployment record), so it would not see the variable and would stay
+   skipped. From now on the guard runs every hour, and the next deploy turns
+   G1 on.
 5. **Start `g1-guard` once by hand** (Actions, g1-guard, Run workflow, from
-   `main`) before G1 is deployed. Its summary shows each metric. Compare them
-   with the dashboard's figures for the day: this is the first read of the real
-   analytics, and it needs the token to work. With G1 still off the
-   projections are far under their limits. A run that fails names the cause.
+   `main`) before G1 is deployed, after minute 20 of an hour, as the schedule
+   does. Its summary shows each metric. Compare them with the dashboard's
+   figures for the day: this is the first read of the real analytics, and it
+   needs the token to work. With G1 still off the projections are far under
+   their limits. A run that fails names the cause.
 6. **Release.** The normal procedure (Deploying safely): the tag's deploy
    run reads the variable and deploys with G1 on, and its summary says
    `G1: on`. When production already runs the release to use, start `deploy`
@@ -141,7 +149,7 @@ highest one. Gates 2 and 3 are accepted, and the release that carries the
    run, the duration and overlap of `cron_g1` runs, and account reads against
    the estimate. `/stats?net=gnutella` shows the verifier.
 
-**The guard.** `.github/workflows/g1-guard.yml` runs at minute 12 of every
+**The guard.** `.github/workflows/g1-guard.yml` runs at minute 20 of every
 hour and when started by hand, on `main` only, and only while
 `GWC_G1_DATABASE_ID` is set. It runs `scripts/g1-guard.mjs`, which reads the
 account's usage for the UTC day by hour from the GraphQL Analytics API: D1
@@ -151,37 +159,72 @@ script. For each quota it projects through midnight:
 > usage in the day's complete hours + the last complete hour's usage × the
 > hours left from the end of that hour
 
-At 14:12 UTC that is hours 0 to 13, plus hour 13's usage times 10. At 00:12 no
+At 14:20 UTC that is hours 0 to 13, plus hour 13's usage times 10. At 00:20 no
 hour of the day is complete, so it is yesterday's 23:00 usage times 24, and at
-23:12 it is hours 0 to 22 plus hour 22's usage times 1. The hour in progress
+23:20 it is hours 0 to 22 plus hour 22's usage times 1. The hour in progress
 is not read. G1 goes off when any projection reaches its quota minus its
 reserve (the table under "Optional G1 monitoring"). Every run writes the three
 figures into its summary.
 
+Minute 20 lets the hour that just ended settle in the analytics: the drill saw
+an hour's totals still growing up to about 25 minutes after it ended. A later
+minute would delay every switch-off by as much, so it is a trade-off to
+revisit once the soak shows how late the totals really settle.
+
+Early in the day the projection has one hour to go on. At 00:20 and at 01:20 it
+is 24 times a single hour (yesterday's 23:00, then hour 0), so one busy hour
+can switch G1 off: for requests, an hour of 4,071 is enough, about twice the
+baseline's busiest hour (2,303), which a scanner can send. That errs on the
+safe side: G1 goes off.
+
 - **A projection below its limit:** the run is green and nothing else
   happens.
 - **A projection at or over a limit:** the run starts `deploy` from `main`
-  for the highest release tag with `g1_off`, opens an issue labelled
-  `g1-guard` (or comments on the open one) with the projections, and fails, so
-  that the owner gets mail. The `g1_off` deploy renders no G1 binding and no
-  G1 schedule. G1's D1 cost ends with the redeploy, once runs already
-  dispatched finish: the G1 schedule can fire once more after the deploy, and
-  the Worker refuses it as `cron_misconfigured` (ADR-0028, drill of 2026-12-22).
+  with `g1_off`, opens an issue labelled `g1-guard` ("G1 quota guard:
+  switch-off requested, check the deploy", or a comment on the open one) with
+  the projections, and fails, so that the owner gets mail. The `g1_off` deploy
+  renders no G1 binding and no G1 schedule. G1's D1 cost ends with the
+  redeploy, once runs already dispatched finish: the G1 schedule can fire once
+  more after the deploy, and the Worker refuses it as `cron_misconfigured`
+  (ADR-0028, drill of 2026-12-22). While the variable stays set and a
+  projection stays over its limit, the guard does all of this again every
+  hour: another deploy and another comment.
+  - **Which tag it deploys.** The tag production runs: `scripts/g1-guard.mjs
+    release-tag` takes the release tags from the highest down, at most ten,
+    and asks the deploy gate about each one (ADR-0029), as a run started by
+    hand from `main` with `rollback` allowed. The first that passes is
+    deployed, with `rollback` when it is not the highest tag of all. A release
+    whose CI is red or still running is skipped, and production still runs the
+    one before it. If a GitHub API call fails, or none of the ten passes, the
+    step fails, no deploy is started, and the issue says so: start `deploy`
+    by hand.
+  - **A D1 quota that is already used up.** D1 refuses every query until 00:00
+    UTC, so the `g1_off` deploy fails at its migration step. The way out is
+    to delete the variable and deploy again after 00:00 UTC.
 - **Analytics it cannot read** (the API refuses the token, a reply with
   errors, a reply that does not match the query): the run fails with the
   reason and decides nothing. G1 stays on and unwatched, so a failed run
-  without an issue is to be fixed the same day. An hour with no row counts as
-  no usage, and a run says so with a warning.
+  without an issue is to be fixed the same day.
+- **No D1 row for the last complete hour,** for rows read and rows written,
+  with no quota over its limit: the run fails with one `::error::` and
+  decides nothing. The G2 cron runs every ten minutes and always writes to
+  D1, so a complete hour without a D1 row means stale or broken analytics,
+  and counting it as no usage could hide a breach. A breach found all the
+  same still switches G1 off. A request count with no row for the hour is only
+  a warning, counted as no usage. Any earlier hour with no row is counted as
+  no usage without one.
 - **A secret that is missing:** the run fails and names it.
 
-A switch-off leaves two things to the owner. First, check that the `deploy`
-run it started succeeded and that G2 passes the production smoke test: the
-guard does not wait for it. If the deploy fails or the gate refuses it, G1 is
-still on, and the next hourly run starts it again while a projection stays
-over. Second, **delete the repository variable `GWC_G1_DATABASE_ID`**: the
-workflow token cannot change variables, and while the variable is set the next
-release deploy turns G1 back on and the guard keeps running. To go on with the
-soak later, set the variable again and deploy.
+A switch-off leaves two things to the owner. First, check the `deploy` run it
+started, and that G2 passes the production smoke test: the guard does not wait
+for it. If the run failed, check at which step. A failure before the deploy
+step (the gate, a migration) leaves G1 on, and the next hourly run asks again
+while a projection stays over. A failure of the smoke test after the deploy
+step leaves G1 off. Second, **delete the repository variable
+`GWC_G1_DATABASE_ID`**: the workflow token cannot change variables, and while
+the variable is set the next release deploy turns G1 back on and the guard
+keeps running. To go on with the soak later, set the variable again and
+deploy.
 
 **Switching G1 off by hand.** Delete the repository variable
 `GWC_G1_DATABASE_ID`, then start `deploy` by hand from `main` with `tag` the
@@ -191,10 +234,20 @@ tick `g1_off` in the same run. Then check that the G1 cron trigger
 (`5,15,25,35,45,55 * * * *`) is gone from the Worker's Cron Triggers in the
 dashboard and that G2 still passes the production smoke test.
 
-**What the guard does not do.** It sees account usage once an hour, and the
-reserves are what one hour can cost: a burst that exhausts a quota within an
-hour is not stopped by it. It cannot tell G1's usage from G2's, since the
-quotas are shared. The issue needs Issues enabled, as for `prod-smoke`.
+**What the guard does not do.**
+- It sees account usage once an hour, and the reserves are what one hour can
+  cost: a burst that exhausts a quota within an hour is not stopped by it.
+- It cannot tell G1's usage from G2's, since the quotas are shared.
+- It does not run on time. GitHub schedules workflows on a best-effort basis:
+  a run can start late, and some are dropped. During the soak the owner looks
+  at the guard's run list (Actions, g1-guard) every day, and a gap in it is
+  looked into then.
+- It does not wait for approvals. Required reviewers on the `production`
+  environment, which ADR-0029 asks for before anyone else gets write access,
+  would hold the `deploy` run it starts until someone approves it, and the
+  switch-off waits with it. Until anyone else has write access there are
+  none.
+- The issue needs Issues enabled, as for `prod-smoke`.
 
 ## Logs
 

@@ -52,8 +52,8 @@ scripts/wasm-size.sh the built module's byte budget (ADR-0026), run in CI after 
 scripts/ci-gate.mjs the deploy workflow's gate: an annotated release tag on main's first-parent history, with green CI
                     on its commit (ADR-0029; ADR-0018, 0025 before it)
 scripts/g1-guard.mjs ADR-0028's hourly switch-off rule: projects the account's three daily quotas from the
-                    GraphQL Analytics API and decides whether G1 goes off; `highest-release` names the tag to
-                    redeploy (g1-guard.yml runs it; operations.md, "The G1 soak")
+                    GraphQL Analytics API and decides whether G1 goes off; `release-tag` names the tag to redeploy:
+                    the highest that passes the deploy gate (g1-guard.yml runs it; operations.md, "The G1 soak")
 scripts/fuzz.sh     cargo fuzz on the dated nightly; fuzz/ is its own workspace
 scripts/seed.sh     one-shot seeding from the known caches (dkac first) via the gwc_seed tool
 scripts/integration.sh  wrangler dev + isolated seeded D1 + cron run + gwc-testclient tests

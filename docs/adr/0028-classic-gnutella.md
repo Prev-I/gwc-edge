@@ -58,8 +58,9 @@ and `scripts/g1-guard.mjs`, which project the account's usage from the GraphQL
 Analytics API and start a `g1_off` deploy when a projection reaches its limit;
 the owner still deletes the variable
 ([runbook](../operations.md#the-g1-soak)). FOXY joins CRUX in the shipped
-`CLIENT_DENYLIST`, as the owner decided before G1 goes on. The decision is
-unchanged.
+`CLIENT_DENYLIST`, as the owner decided before G1 goes on: a second layer, since
+a Foxy vendor is already blanked in every host line and the G1 handshake rejects
+a Foxy user agent. The decision is unchanged.
 
 ## Isolation
 

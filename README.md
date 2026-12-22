@@ -5,7 +5,8 @@ the Cloudflare Workers Free plan and stores its state in Cloudflare D1.
 
 Classic Gnutella (G1) is an opt-in HTTP prototype. See
 [ADR-0028](docs/adr/0028-classic-gnutella.md) for the separate D1 database,
-schedule, limits and Gnutonium field check. Automated deploys remain G2-only.
+schedule, limits and Gnutonium field check. Automated deploys turn it on only
+when `GWC_G1_DATABASE_ID` is set.
 
 A GWebCache is a small HTTP service that bootstraps peer-to-peer clients:
 - G2 hubs register themselves with it;
@@ -103,7 +104,10 @@ a GitHub account.
 7. **Enable `prod-smoke`** in the Actions tab: scheduled workflows stay
    disabled in a fork until you enable them. It reports a failure by opening
    an issue, so make sure Issues are enabled (Settings → General →
-   Features).
+   Features). A fork that turns G1 on (by setting `GWC_G1_DATABASE_ID`, as
+   step 4's variables) must enable `g1-guard` the same way and set the two
+   secrets it reads (`docs/operations.md`, "The G1 soak"): without it nothing
+   watches the daily quotas.
 8. **To update,** use **Sync fork** on the fork's page, then deploy the new
    release as in step 6. GitHub does not document whether creating or syncing
    a fork copies upstream's tags, so an update may need git: fetch the tag
