@@ -23,10 +23,10 @@ name: g1-guard
 # deploy turns G1 back on, and this guard keeps running every hour.
 #
 # Minute 20: the guard reads only complete hours, so the hour that ended 20
-# minutes ago has to have settled in the analytics. The drill saw an hour's
-# totals still growing up to about 25 minutes after it ended (Cloudflare
-# documents no figure), and GitHub delays scheduled runs at the top of the
-# hour. An earlier minute reads totals that are too low and under-projects. A
+# minutes ago should have settled in the analytics. How long that takes has
+# not been measured: the drill allows up to 25 minutes for two readings to
+# agree, and Cloudflare documents no figure. GitHub also delays scheduled
+# runs at the top of the hour. An earlier minute reads totals that are too low and under-projects. A
 # later one delays every switch-off by as much, so the trade-off is a later
 # decision: the soak shows how late the totals really settle, and the minute
 # can move then. A D1 row missing for the whole hour is not a settling problem
@@ -133,7 +133,7 @@ jobs:
             why=''
           fi
           if [ "$TAG_OUTCOME" != "success" ]; then
-            state="$(printf '**No release tag could be chosen for the deploy** (step outcome: %s; the log of this run says why), so no deploy was started and G1 is still on. Start `deploy` by hand now, from main, with the tag production runs and `g1_off` set.' "${TAG_OUTCOME:-skipped}")"
+            state="$(printf '**No release tag could be chosen for the deploy** (step outcome: %s; the log of this run says why), so no deploy was started and G1 is still on. If a GitHub API call failed, start `deploy` by hand now, from main, with the tag production runs and `g1_off` set. If no tag passed the gate, that run would be refused too: get CI green on the tag production runs, or run scripts/deploy.sh from a checkout of that tag without GWC_G1_DATABASE_ID (operations.md, The G1 soak).' "${TAG_OUTCOME:-skipped}")"
           elif [ "$DISPATCH_OUTCOME" = "success" ]; then
             state="The guard started \`deploy\` from main with $inputs.$why Check that run (Actions, deploy): if it failed, at which step. A failure of the smoke test after the deploy step leaves G1 off, one before it leaves G1 on."
           else

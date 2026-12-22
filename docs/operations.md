@@ -166,8 +166,9 @@ is not read. G1 goes off when any projection reaches its quota minus its
 reserve (the table under "Optional G1 monitoring"). Every run writes the three
 figures into its summary.
 
-Minute 20 lets the hour that just ended settle in the analytics: the drill saw
-an hour's totals still growing up to about 25 minutes after it ended. A later
+Minute 20 should let the hour that just ended settle in the analytics. How
+long that takes has not been measured: the drill allows up to 25 minutes for
+two readings to agree, and Cloudflare documents no figure. A later
 minute would delay every switch-off by as much, so it is a trade-off to
 revisit once the soak shows how late the totals really settle.
 
@@ -196,8 +197,15 @@ safe side: G1 goes off.
     deployed, with `rollback` when it is not the highest tag of all. A release
     whose CI is red or still running is skipped, and production still runs the
     one before it. If a GitHub API call fails, or none of the ten passes, the
-    step fails, no deploy is started, and the issue says so: start `deploy`
-    by hand.
+    step fails, no deploy is started, and the issue says so. After an API
+    failure, start `deploy` by hand. When no tag passed the gate, a run by
+    hand is refused too: get CI green on the tag production runs, or run
+    `scripts/deploy.sh` from a checkout of that tag without
+    `GWC_G1_DATABASE_ID` (the script run by hand has no gate).
+  - **Do not start `ci` again on the release production runs during the
+    soak.** While that run is in progress, or if it turns red, the gate no
+    longer passes the tag production runs, and a switch-off in that window
+    deploys the release before it as a rollback.
   - **A D1 quota that is already used up.** D1 refuses every query until 00:00
     UTC, so the `g1_off` deploy fails at its migration step. The way out is
     to delete the variable and deploy again after 00:00 UTC.
