@@ -38,6 +38,16 @@ that run's results ([#64](https://github.com/Prev-I/gwc-edge/pull/64)).
 Gates 3 (the Gnutonium 2.3.0 test) and 4 (the soak) remain. The decision is
 unchanged.
 
+Note, 2026-12-22: gate 3 ran against a test instance with G1 on. The released
+Gnutonium 2.3.0 Windows build (its checksum checked against the release's
+`SHA256SUMS`) ran as an ultrapeer on a publicly reachable TCP port, with this
+instance as its only cache. After an hour connected, with inbound peer
+connections accepted, it announced itself (`NIUM`, numeric version `2.3.0`,
+`ip:inserted`). The next `cron_g1` run checked it on `gnutella`: `200`, from
+unverified to verified. It was not full, so `alive_full` did not apply. The
+hostfile, read from another address afterwards, listed it. The owner accepted
+gate 3. Gate 4 (the soak) remains. The decision is unchanged.
+
 ## Isolation
 
 Give G1 its own D1 binding (`G1_DB`) with the same migrations. Use separate
