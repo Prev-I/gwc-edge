@@ -36,6 +36,13 @@ scripts/smoke.sh    wrangler dev + local D1 + /healthz and --prod checks (also r
 scripts/deploy.sh   render wrangler.deploy.json, migrate, deploy, smoke --prod (ADR-0015);
                     `GWC_INSTANCE=<name>` (with `GWC_PRODUCTION_URL`) deploys an isolated test
                     instance, rendered to wrangler.deploy-<name>.json (operations.md)
+scripts/g1-drill.mjs  ADR-0028's G1 abuse drill on a test instance, with its guard, fixtures, io, time, verdict,
+                    billing (hourly reconciliation) and cases modules, tests, and g1-drill-meter.mjs, which
+                    measures the local figures committed in g1-drill-figures.json (operations.md, "Running
+                    the abuse drill")
+scripts/g1-meter-worker.mjs  the meter-only entry `GWC_INSTANCE=<name> GWC_METER=1 scripts/deploy.sh` deploys
+                    on a test instance: it logs the rows D1 reports for each statement
+                    (its D1 wrapper is g1-meter-wrap.mjs)
 scripts/teardown.sh <instance>  deletes a test instance's Worker and D1 databases
 scripts/render-config.mjs  validates the deploy inputs, renders wrangler.deploy.json, and
                     derives every instance name (`instanceNames`); testdata/ holds the golden
