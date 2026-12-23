@@ -151,8 +151,9 @@ switch G1 on with.
    the estimate. `/stats?net=gnutella` shows the verifier.
 
 **The guard.** `.github/workflows/g1-guard.yml` is scheduled four times an hour
-(minutes 20, 32, 44 and 56) and can be started by hand, on `main` only, and only
-while `GWC_G1_DATABASE_ID` is set. The first run from minute 20 that decides,
+(minutes 20, 32, 44 and 56), started every hour by the trigger below, and can be
+started by hand, on `main` only, and only while `GWC_G1_DATABASE_ID` is set. A
+run that the trigger starts counts as one by hand: it always looks. The first run from minute 20 that decides,
 scheduled or by hand, ends that hour: later scheduled ones stop after looking it
 up. A run that could not read the analytics, or could not start its deploy,
 leaves the hour to the next attempt. So does one that starts before minute 20,
@@ -247,14 +248,48 @@ tick `g1_off` in the same run. Then check that the G1 cron trigger
 (`5,15,25,35,45,55 * * * *`) is gone from the Worker's Cron Triggers in the
 dashboard and that G2 still passes the production smoke test.
 
+**The guard's trigger.** GitHub drops most of the guard's scheduled runs, so a
+Worker of its own, `g1-guard-trigger` (`scripts/g1-guard-trigger/`), starts the
+workflow at minute 25 of every hour from a Cloudflare Cron Trigger. GitHub's
+schedule stays as a reserve. The Worker holds a GitHub token and nothing else,
+has no address and reads no database. It is published by hand, apart from
+gwc-edge, so changing it is not a release.
+1. **Create the token.** GitHub, Settings, Developer settings, Fine-grained
+   tokens. Resource owner: the repository's owner. Repository access: this one
+   only. Permissions: Actions, read and write, which adds Metadata, read. An
+   expiry some days after the soak. Whoever holds the token can start any
+   workflow that can be started by hand, `deploy` with `rollback` included, so
+   they can put back an older release that passes the gate (ADR-0029). They can
+   also cancel or disable workflows, this guard among them, and delete runs.
+   They cannot read secrets, change variables or push code. If it leaks, revoke
+   it at once, then check that g1-guard is enabled and which tag production
+   runs.
+2. **Publish the Worker, then give it the token:**
+   `wrangler deploy -c scripts/g1-guard-trigger/wrangler.jsonc`, then
+   `wrangler secret put GITHUB_TOKEN -c scripts/g1-guard-trigger/wrangler.jsonc`,
+   which asks for the value. A fork first sets its own `GITHUB_REPOSITORY` there.
+3. **Check it** after the next minute 25 that is at least 15 minutes away, since
+   a new Cron Trigger takes a while to start: a `workflow_dispatch` run in Actions,
+   g1-guard. When there is none, the Worker's log has a `guard_not_started`
+   line: HTTP 401 is a wrong or expired token, 403 or 404 a missing permission
+   or a wrong repository, 422 a workflow that is disabled. Nobody gets mail for that, so the daily look at the
+   run list stays.
+4. **After the soak**, if G1 goes off: `wrangler delete -c
+   scripts/g1-guard-trigger/wrangler.jsonc`, and revoke the token. If G1 stays
+   on, replace the token before it expires (`wrangler secret put` again).
+
+It costs 24 invocations a day and one of the account's five Cron Triggers on the
+Free plan. gwc-edge uses two with G1 on, and so does a test instance with G1 on.
+
 **What the guard does not do.**
 - It sees account usage once an hour, and the reserves are what one hour can
   cost: a burst that exhausts a quota within an hour is not stopped by it.
 - It cannot tell G1's usage from G2's, since the quotas are shared.
 - It does not run on time. GitHub schedules workflows on a best-effort basis:
   a run can start late, and some are dropped. On the soak's first night, with one
-  attempt an hour, runs started only at 00:34 and 07:23 UTC. Four attempts make
-  a gap less likely, not impossible. During the soak the owner looks at the
+  attempt an hour, runs started only at 00:34 and 07:23 UTC, and none of the
+  first eight attempts of the four-an-hour schedule started. The trigger above
+  covers that. During the soak the owner looks at the
   guard's run list (Actions, g1-guard) every day, and a gap in it is looked
   into then.
 - It does not wait for approvals. Required reviewers on the `production`

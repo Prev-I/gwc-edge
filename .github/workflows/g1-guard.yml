@@ -24,9 +24,11 @@ name: g1-guard
 #
 # Four attempts an hour, and the first that decides ends the hour. GitHub runs
 # schedules on a best-effort basis: on the soak's first night, with one attempt
-# an hour, two of ten ran. A later attempt of the same hour stops at its second
-# step when an earlier run decided. One that could not read the analytics, or
-# could not start its deploy, leaves the hour open for the next.
+# an hour, two of ten ran. A Worker (scripts/g1-guard-trigger/) therefore also
+# starts this workflow every hour, as a run by hand; this schedule is the
+# reserve. A later attempt of the same hour stops at its second step when an
+# earlier run decided. One that could not read the analytics, or could not start
+# its deploy, leaves the hour open for the next.
 #
 # From minute 20: the guard reads only complete hours, so the hour that just
 # ended should have settled in the analytics. How long that takes has not been

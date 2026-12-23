@@ -1,0 +1,16 @@
+// The hourly trigger of the g1-guard workflow (docs/operations.md, "The
+// guard's trigger"). Published by hand, never by the deploy workflow. The name
+// does not start with gwc-edge-, which scripts/deploy.sh gives test instances.
+{
+  "name": "g1-guard-trigger",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-10-20",
+  // No address: only the cron runs it.
+  "workers_dev": false,
+  "preview_urls": false,
+  // A fork names its own repository.
+  "vars": { "GITHUB_REPOSITORY": "gnutella2-community/gwc-edge" },
+  // After minute 20, when the guard's reading of the last hour counts.
+  "triggers": { "crons": ["25 * * * *"] },
+  "observability": { "enabled": true }
+}

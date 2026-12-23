@@ -56,6 +56,8 @@ scripts/ci-gate.mjs the deploy workflow's gate: an annotated release tag on main
 scripts/g1-guard.mjs ADR-0028's hourly switch-off rule: projects the account's three daily quotas from the
                     GraphQL Analytics API and decides whether G1 goes off; `release-tag` names the tag to redeploy:
                     the highest that passes the deploy gate (g1-guard.yml runs it; operations.md, "The G1 soak")
+scripts/g1-guard-trigger/  a Worker of its own whose cron starts g1-guard.yml every hour; published by hand, with a
+                    GitHub token as its secret (operations.md, "The guard's trigger")
 scripts/fuzz.sh     cargo fuzz on the dated nightly; fuzz/ is its own workspace
 scripts/seed.sh     one-shot seeding from the known caches (dkac first) via the gwc_seed tool
 scripts/integration.sh  wrangler dev + isolated seeded D1 + cron run + gwc-testclient tests
