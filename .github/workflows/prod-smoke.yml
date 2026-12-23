@@ -54,8 +54,9 @@ jobs:
           gh label create prod-smoke --color B60205 \
             --description "The daily production smoke test failed" --force
           # A four-backtick fence: the output itself may contain three.
-          body="$(printf 'The production smoke test failed: %s\n\n````\n%s\n````\n\nSee docs/operations.md and the README section "Zone settings".' \
-            "$RUN_URL" "$(tail -c 3000 smoke.txt | tr -d '`')")"
+          body="$(printf 'The production smoke test failed: %s\n\n````\n%s\n````\n\nSee docs/operations.md and [Zone settings](%s) in the deployment guide.' \
+            "$RUN_URL" "$(tail -c 3000 smoke.txt | tr -d '`')" \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/main/docs/deploying.md#3-zone-settings")"
           open="$(gh issue list --label prod-smoke --state open --json number --jq '.[0].number // empty')"
           if [ -n "$open" ]; then
             gh issue comment "$open" --body "$body"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deploy gwc-edge to Cloudflare (ADR-0015). Used by the deploy workflow and by
-# hand (README, "Deploying"). The committed wrangler.jsonc stays a template;
+# hand (docs/deploying.md). The committed wrangler.jsonc stays a template;
 # this renders wrangler.deploy.json (wrangler.deploy-<instance>.json for a test
 # instance) with the D1 database id, the canonical URL
 # and its Custom Domain route, then:
@@ -212,6 +212,6 @@ if [ "${GWC_SKIP_SMOKE:-}" != 1 ]; then
     echo "deploy: smoke attempt $attempt failed; retrying in 20 s" >&2
     sleep 20
   done
-  echo "deploy: deployed, but the production checks fail (README, \"Zone settings\")" >&2
+  echo "deploy: deployed, but the production checks fail (docs/deploying.md, \"Zone settings\")" >&2
   exit 1
 fi

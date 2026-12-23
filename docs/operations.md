@@ -442,7 +442,7 @@ two failures delete the cache from the client.
   four request shapes with its headers and names what is wrong (status line,
   content type, compression, missing self line). The `prod-smoke` issue holds
   the same output.
-- Fix: the zone settings in the README deployment guide (ADR-0014). A 301 to
+- Fix: the [zone settings](deploying.md#3-zone-settings) in the deployment guide (ADR-0014). A 301 to
   `https://` is Always Use HTTPS; a 403 or an HTML challenge is Bot Fight
   Mode, Browser Integrity Check, Security Level or a WAF rule.
 
@@ -1052,7 +1052,7 @@ expand-only migrations keep safe. Fix the cause and run the deploy again.
 
 **When the deploy succeeds but the smoke check fails:**
 - Read the output of `smoke.sh --prod`. A redirect, a challenge or
-  compression is a zone setting (README, "Zone settings"), not the code;
+  compression is a zone setting ([Zone settings](deploying.md#3-zone-settings)), not the code;
   fix the zone, then run `scripts/smoke.sh --prod <url>` again.
 - A failing reply from the Worker itself is the code: roll the Worker back
   (below), then investigate.

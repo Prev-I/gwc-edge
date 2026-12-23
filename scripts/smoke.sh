@@ -7,8 +7,8 @@
 # Each reply must be HTTP 200 with a reason phrase, text/plain, not
 # compressed, and every get must end with the cache's own `u|<url>|0` line.
 # That catches zone settings that break Shareaza (an HTTPS redirect, a
-# challenge, compression) as well as the cache itself (README, "Zone
-# settings"). Nothing is stored: the update comes from another address, and
+# challenge, compression) as well as the cache itself (docs/deploying.md,
+# "Zone settings"). Nothing is stored: the update comes from another address, and
 # the submitted URL is the cache's own. Only the client code is not
 # Shareaza's: `GWCEsmoke` shows up in /stats and the logs as vendor `GWCE`,
 # version `smoke`, so the check's own requests are never mistaken for a real
