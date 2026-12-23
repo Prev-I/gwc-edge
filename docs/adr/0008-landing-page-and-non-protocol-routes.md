@@ -1,7 +1,8 @@
 # ADR-0008: Landing page, robots, methods, alias hosts
 
 **Status:** accepted, 2026-10-23. Amended by ADR-0024 (2026-11-13): `support`
-is a protocol parameter too.
+is a protocol parameter too. Amended by ADR-0032 (2026-12-23): with G1 on, the
+landing page shows both networks.
 
 ## Context
 Shareaza always sends GWC parameters. Anything else is a person, a crawler or
