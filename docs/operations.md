@@ -149,9 +149,13 @@ switch G1 on with.
    run, the duration and overlap of `cron_g1` runs, and account reads against
    the estimate. `/stats?net=gnutella` shows the verifier.
 
-**The guard.** `.github/workflows/g1-guard.yml` runs at minute 20 of every
-hour and when started by hand, on `main` only, and only while
-`GWC_G1_DATABASE_ID` is set. It runs `scripts/g1-guard.mjs`, which reads the
+**The guard.** `.github/workflows/g1-guard.yml` is scheduled four times an hour
+(minutes 20, 32, 44 and 56) and can be started by hand, on `main` only, and only
+while `GWC_G1_DATABASE_ID` is set. The first run from minute 20 that decides,
+scheduled or by hand, ends that hour: later scheduled ones stop after looking it
+up. A run that could not read the analytics, or could not start its deploy,
+leaves the hour to the next attempt. So does one that starts before minute 20,
+late for its own hour: it reads an hour that may not have settled. It runs `scripts/g1-guard.mjs`, which reads the
 account's usage for the UTC day by hour from the GraphQL Analytics API: D1
 rows read and written over every database, and Worker requests over every
 script. For each quota it projects through midnight:
@@ -163,12 +167,12 @@ At 14:20 UTC that is hours 0 to 13, plus hour 13's usage times 10. At 00:20 no
 hour of the day is complete, so it is yesterday's 23:00 usage times 24, and at
 23:20 it is hours 0 to 22 plus hour 22's usage times 1. The hour in progress
 is not read. G1 goes off when any projection reaches its quota minus its
-reserve (the table under "Optional G1 monitoring"). Every run writes the three
-figures into its summary.
+reserve (the table under "Optional G1 monitoring"). Every run that reads them
+writes the three figures into its summary.
 
-Minute 20 should let the hour that just ended settle in the analytics. How
-long that takes has not been measured: the drill allows up to 25 minutes for
-two readings to agree, and Cloudflare documents no figure. A later
+Starting at minute 20 should let the hour that just ended settle in the
+analytics. How long that takes has not been measured: the drill allows up to 25
+minutes for two readings to agree, and Cloudflare documents no figure. A later
 minute would delay every switch-off by as much, so it is a trade-off to
 revisit once the soak shows how late the totals really settle.
 
@@ -247,9 +251,11 @@ dashboard and that G2 still passes the production smoke test.
   cost: a burst that exhausts a quota within an hour is not stopped by it.
 - It cannot tell G1's usage from G2's, since the quotas are shared.
 - It does not run on time. GitHub schedules workflows on a best-effort basis:
-  a run can start late, and some are dropped. During the soak the owner looks
-  at the guard's run list (Actions, g1-guard) every day, and a gap in it is
-  looked into then.
+  a run can start late, and some are dropped. On the soak's first night, with one
+  attempt an hour, runs started only at 00:34 and 07:23 UTC. Four attempts make
+  a gap less likely, not impossible. During the soak the owner looks at the
+  guard's run list (Actions, g1-guard) every day, and a gap in it is looked
+  into then.
 - It does not wait for approvals. Required reviewers on the `production`
   environment, which ADR-0029 asks for before anyone else gets write access,
   would hold the `deploy` run it starts until someone approves it, and the

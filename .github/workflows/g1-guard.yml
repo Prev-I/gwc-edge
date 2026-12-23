@@ -22,22 +22,25 @@ name: g1-guard
 # GWC_G1_DATABASE_ID by hand after a switch-off. Until then the next release
 # deploy turns G1 back on, and this guard keeps running every hour.
 #
-# Minute 20: the guard reads only complete hours, so the hour that ended 20
-# minutes ago should have settled in the analytics. How long that takes has
-# not been measured: the drill allows up to 25 minutes for two readings to
-# agree, and Cloudflare documents no figure. GitHub also delays scheduled
-# runs at the top of the hour. An earlier minute reads totals that are too low and under-projects. A
-# later one delays every switch-off by as much, so the trade-off is a later
-# decision: the soak shows how late the totals really settle, and the minute
-# can move then. A D1 row missing for the whole hour is not a settling problem
-# (the G2 cron writes every 10 minutes) and fails the run. GitHub runs
-# schedules on a best-effort basis and may drop one; it also disables
-# scheduled workflows after 60 days without repository activity, far beyond a
-# soak of one week.
+# Four attempts an hour, and the first that decides ends the hour. GitHub runs
+# schedules on a best-effort basis: on the soak's first night, with one attempt
+# an hour, two of ten ran. A later attempt of the same hour stops at its second
+# step when an earlier run decided. One that could not read the analytics, or
+# could not start its deploy, leaves the hour open for the next.
+#
+# From minute 20: the guard reads only complete hours, so the hour that just
+# ended should have settled in the analytics. How long that takes has not been
+# measured: the drill allows up to 25 minutes for two readings to agree, and
+# Cloudflare documents no figure. An earlier minute reads totals that are too
+# low and under-projects. A D1 row missing for the whole hour is not a settling
+# problem (the G2 cron writes every 10 minutes) and fails the run.
+#
+# GitHub also disables scheduled workflows after 60 days without repository
+# activity, far beyond a soak of one week.
 
 on:
   schedule:
-    - cron: "20 * * * *"
+    - cron: "20,32,44,56 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -77,12 +80,41 @@ jobs:
             fi
           done
           exit "$missing"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Decided means a green run, or one that started the switch-off deploy
+      # (that run is red, so that the owner gets mail). Only runs created from
+      # minute 20 count: one that starts earlier, late for its own hour, reads an
+      # hour that has not settled. It may switch G1 off, but does not end the
+      # hour. A failed lookup runs the guard: at worst, after a breach, that is a
+      # second deploy and comment. A run started by hand always looks.
+      - if: github.event_name == 'schedule'
+        name: decided this hour?
+        id: hour
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          done=false
+          since="$(date -u +%Y-%m-%dT%H:20:00Z)"
+          runs="$(gh api -X GET "repos/$GH_REPO/actions/workflows/g1-guard.yml/runs" \
+            -f branch=main -f status=completed -f created=">=$since" -F per_page=20 \
+            --jq ".workflow_runs[] | select(.created_at >= \"$since\") | .id")" || runs=""
+          for id in $runs; do
+            decided="$(gh api "repos/$GH_REPO/actions/runs/$id/jobs" --jq '.jobs[] | select(.conclusion == "success" or any(.steps[]; .name == "deploy with G1 off" and .conclusion == "success")) | .id')" || decided=""
+            if [ -n "$decided" ]; then
+              echo "Run $id already decided this hour."
+              done=true
+              break
+            fi
+          done
+          echo "done=$done" >> "$GITHUB_OUTPUT"
+      - if: steps.hour.outputs.done != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # The runner's own Node is enough: core modules only, no install. The step
       # fails, and decides nothing, when the analytics cannot be read.
-      - name: project the quotas
+      - if: steps.hour.outputs.done != 'true'
+        name: project the quotas
         id: guard
         env:
           CLOUDFLARE_ANALYTICS_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN }}
