@@ -22,8 +22,9 @@ debugging channel: 7 days, at most 200,000 events a day on the Free plan.
 When enabled ([ADR-0028](adr/0028-classic-gnutella.md)), use
 `GET /stats?net=gnutella` for the G1 verifier and hourly requests.
 It reads the same two documents from `G1_DB` under its own cache key.
-Before the first G1 run it returns 503. Plain `/stats`, the landing page
-and `/healthz` continue to describe the default database. With G1 off
+Before the first G1 run it returns 503. Plain `/stats` and `/healthz`
+continue to describe the default database. The landing page shows both
+networks side by side. With G1 off
 the stats handler ignores the selector.
 
 Filter parsed request logs, verification lines (`cron_hub`, `cron_cache`,

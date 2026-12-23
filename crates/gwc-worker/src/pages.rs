@@ -2,14 +2,16 @@
 //! `/robots.txt` and `/healthz`.
 //!
 //! The landing page and `/stats` go through the Workers Cache API (300 s and
-//! 60 s): a miss costs one D1 read of the two cron-rendered documents. A
+//! 60 s): a miss costs one D1 read of the two cron-rendered documents, and the
+//! landing page one more from the G1 database when G1 is on. A
 //! degraded render (D1 failed) is served but never cached.
 
 use std::collections::BTreeMap;
 
 use gwc_core::config::Config;
-use gwc_core::landing::{self, Page};
+use gwc_core::landing::{self, Classic, Page};
 use gwc_core::log::Outcome;
+use gwc_core::query::Net;
 use gwc_core::stats::{CronSummary, Hourly, Stats, compose};
 use serde::Serialize;
 use worker::{Cache, Headers, Response, Result, console_warn};
@@ -47,7 +49,7 @@ async fn cache_get(key: &str) -> Option<Response> {
 /// has rendered new numbers.
 pub async fn purge(config: &Config, g1: bool) {
     let pages: &[&str] = if g1 {
-        &["stats-g1"]
+        &["landing", "stats-g1"]
     } else {
         &["landing", "stats"]
     };
@@ -137,11 +139,31 @@ pub async fn landing(
     if let Some(hit) = cache_get(&key).await {
         return Ok((hit, Outcome::Ok));
     }
-    let (stats, complete) = load_stats(config, env, probe).await;
+    let (stats, mut complete) = load_stats(config, env, probe).await;
+    // G1's numbers are in its own database (ADR-0028), read through a probe of
+    // its own so that a failure is counted there, and only after a good G2 read.
+    let mut g1_probe = Probe::default();
+    g1_probe.net = Some(Net::Gnutella);
+    let mut g1_stats = None;
+    if config.g1 && !probe.failed() {
+        let (s, g1_complete) = load_stats(config, env, &mut g1_probe).await;
+        g1_stats = s;
+        complete &= g1_complete;
+        probe.d1_ms += g1_probe.d1_ms;
+        if g1_probe.failed() {
+            // The degraded reply is G1's: log and count it there.
+            probe.net = Some(Net::Gnutella);
+        }
+    }
     let html = landing::render(&Page {
         canonical_url: &config.canonical_url.url,
         git_sha: GIT_SHA,
         stats: stats.as_ref(),
+        classic: match (config.g1, g1_stats.as_ref()) {
+            (false, _) => Classic::Off,
+            (true, None) => Classic::Unavailable,
+            (true, Some(s)) => Classic::On(s),
+        },
     });
     let mut resp = Response::ok(html)?.with_headers(headers(
         "text/html; charset=utf-8",
@@ -153,7 +175,12 @@ pub async fn landing(
     if complete {
         cache_put(&key, &mut resp).await;
     }
-    Ok((resp, outcome(probe)))
+    let failed = if g1_probe.failed() {
+        &g1_probe
+    } else {
+        &*probe
+    };
+    Ok((resp, outcome(failed)))
 }
 
 /// `GET /stats`: 503 until the first cron run, or while D1 fails.

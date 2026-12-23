@@ -7,7 +7,7 @@
 
 use std::fmt::Write as _;
 
-use crate::stats::Stats;
+use crate::stats::{CronRun, Stats};
 
 /// Upper bound on the rendered page.
 pub const MAX_BYTES: usize = 8 * 1024;
@@ -25,18 +25,40 @@ pub struct Page<'a> {
     pub git_sha: &'a str,
     /// `None` when the numbers cannot be read (D1 down, or no cron run yet).
     pub stats: Option<&'a Stats>,
+    pub classic: Classic<'a>,
+}
+
+/// Classic Gnutella on this deployment (ADR-0028). With it off the page is
+/// the G2 page, unchanged.
+#[derive(Debug, Clone, Copy)]
+pub enum Classic<'a> {
+    Off,
+    /// On, but its numbers cannot be read (D1 down, or no G1 cron run yet).
+    Unavailable,
+    On(&'a Stats),
 }
 
 /// Render the page.
 #[must_use]
 pub fn render(page: &Page) -> String {
     let mut h = String::with_capacity(4096);
-    h.push_str(HEAD);
+    let (title, intro) = match page.classic {
+        Classic::Off => (
+            "gwc-edge — Gnutella2 Web Cache",
+            "Bootstraps Gnutella2 clients: hubs register here; clients ask for recent \
+             hubs and for other caches.",
+        ),
+        Classic::Unavailable | Classic::On(_) => (
+            "gwc-edge — Gnutella and Gnutella2 Web Cache",
+            "Bootstraps Gnutella2 (G2) and Gnutella (G1) clients: hubs and ultrapeers \
+             register here; clients ask for recent ones and for other caches.",
+        ),
+    };
+    let _ = write!(h, "{HEAD}{title}{STYLE}");
     let _ = write!(
         h,
-        "<header><h1>gwc-edge — Gnutella2 Web Cache</h1><p class=\"m\">{} · {}</p>\
-         <p>Bootstraps Gnutella2 clients: hubs register here; clients ask for recent \
-         hubs and for other caches.</p></header>\
+        "<header><h1>{title}</h1><p class=\"m\">{} · {}</p>\
+         <p>{intro}</p></header>\
          <h2>Add this cache to Shareaza</h2><p><code>{}</code></p>\
          <p class=\"m\">In Shareaza: Discovery → right-click → Add Service…, Type: G2 GWebCache. \
          Keep <b>http://</b>: \
@@ -56,7 +78,11 @@ pub fn render(page: &Page) -> String {
     }
     h.push_str("</p>");
     match page.stats {
-        Some(s) => numbers(&mut h, s),
+        Some(s) => match page.classic {
+            Classic::Off => numbers(&mut h, s),
+            Classic::Unavailable => both_numbers(&mut h, s, None),
+            Classic::On(g1) => both_numbers(&mut h, s, Some(g1)),
+        },
         None => {
             h.push_str("<h2>Network</h2><p class=\"m\">Statistics are unavailable right now.</p>");
         }
@@ -64,15 +90,22 @@ pub fn render(page: &Page) -> String {
     let _ = write!(
         h,
         "<footer class=\"m\"><p>Source: <a href=\"{repo}\">{repo}</a> · \
-         Machine-readable: <a href=\"/stats\">/stats</a></p></footer></body></html>",
+         Machine-readable: <a href=\"/stats\">/stats</a>{classic}</p></footer></body></html>",
         repo = esc(REPOSITORY),
+        classic = match page.classic {
+            Classic::Off => "",
+            Classic::Unavailable | Classic::On(_) =>
+                " (G2), <a href=\"/stats?net=gnutella\">/stats?net=gnutella</a> (G1)",
+        },
     );
     h
 }
 
 const HEAD: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-<meta name=\"robots\" content=\"noindex\"><title>gwc-edge — Gnutella2 Web Cache</title><style>\
+<meta name=\"robots\" content=\"noindex\"><title>";
+
+const STYLE: &str = "</title><style>\
 :root{color-scheme:light dark;--fg:#1a1a1a;--bg:#fafafa;--mut:#666;--line:#ddd;--acc:#0b57d0}\
 @media (prefers-color-scheme: dark){:root{--fg:#e8e8e8;--bg:#161616;--mut:#999;--line:#333;--acc:#8ab4f8}}\
 body{font:15px/1.5 system-ui,sans-serif;color:var(--fg);background:var(--bg);max-width:42rem;margin:2rem auto;padding:0 1rem}\
@@ -82,16 +115,117 @@ table{border-collapse:collapse;width:100%}td{padding:.15rem 0;border-bottom:1px 
 td.n{text-align:right;font-variant-numeric:tabular-nums}.m{color:var(--mut);font-size:.9rem}a{color:var(--acc)}\
 </style></head><body>";
 
-/// The aggregate sections.
-fn numbers(h: &mut String, s: &Stats) {
-    let row =
-        |label: &str, n: u64| format!("<tr><td>{}</td><td class=\"n\">{n}</td></tr>", esc(label));
-    let run = &s.cron;
-    let as_of = if run.last_run_at == 0 {
+fn row(label: &str, n: u64) -> String {
+    format!("<tr><td>{}</td><td class=\"n\">{n}</td></tr>", esc(label))
+}
+
+fn as_of(s: &Stats) -> String {
+    if s.cron.last_run_at == 0 {
         "not yet".to_owned()
     } else {
-        format!("as of {}", utc(run.last_run_at))
+        format!("as of {}", utc(s.cron.last_run_at))
+    }
+}
+
+/// The aggregate sections of a cache that serves both networks. The clients
+/// are listed per network: in one ranking, G2's would push every G1 one out.
+fn both_numbers(h: &mut String, g2: &Stats, g1: Option<&Stats>) {
+    let pair = |label: &str, n: fn(&Stats) -> u64| {
+        let classic = g1.map_or_else(|| "–".to_owned(), |s| n(s).to_string());
+        format!(
+            "<tr><td>{label}</td><td class=\"n\">{}</td><td class=\"n\">{classic}</td></tr>",
+            n(g2)
+        )
     };
+    let columns = "<tr class=\"m\"><td></td><td class=\"n\">G2</td><td class=\"n\">G1</td></tr>";
+    let _ = write!(
+        h,
+        "<h2>Network <span class=\"m\">{}</span></h2><table>{columns}{}{}{}</table>",
+        as_of(g2),
+        pair("Verified hosts", |s| s.hubs.verified),
+        pair("Alive but full", |s| s.hubs.alive_full),
+        pair("Known caches", |s| s.caches.verified),
+    );
+    if g1.is_none() {
+        h.push_str("<p class=\"m\">G1 statistics are unavailable right now.</p>");
+    }
+    let networks = || [("G2", Some(g2)), ("G1", g1)];
+    h.push_str("<h2>Last cron runs</h2>");
+    for (net, s) in networks() {
+        match s.map(|s| &s.cron) {
+            Some(run) if run.last_run_at > 0 => {
+                let _ = write!(
+                    h,
+                    "<p>{net} <span class=\"m\">{} · {} ms</span><br>{}</p>",
+                    utc(run.last_run_at),
+                    run.last_run_ms,
+                    outcome(run),
+                );
+            }
+            run => {
+                let why = if run.is_some() {
+                    "not yet"
+                } else {
+                    "unavailable"
+                };
+                let _ = write!(h, "<p>{net} <span class=\"m\">{why}</span></p>");
+            }
+        }
+    }
+    let _ = write!(
+        h,
+        "<h2>Requests, last {} h <span class=\"m\">estimated, 1 in {} sampled</span></h2>\
+         <table>{columns}{}</table>",
+        g2.window_hours,
+        g2.sample_rate,
+        pair("Total", |s| s.requests.total),
+    );
+    for (net, s) in networks() {
+        if let Some(s) = s.filter(|s| s.requests.total > 0) {
+            let _ = write!(h, "<table>{}</table>", clients(s, &format!(" · {net}")));
+        }
+    }
+    let _ = write!(
+        h,
+        "<h2>Health, last {} h</h2><table>{columns}{}{}</table>",
+        g2.window_hours,
+        pair("D1 errors", |s| s.health.d1_errors_24h),
+        pair("Degraded responses", |s| s.health.degraded_responses_24h),
+    );
+}
+
+/// What a cron run did, in one line.
+fn outcome(run: &CronRun) -> String {
+    format!(
+        "{} picked · {} verified · {} full · {} dead · {} skipped",
+        run.picked, run.verified, run.alive_full, run.dead, run.skipped_budget,
+    )
+}
+
+/// The rows of the busiest clients, each label ending in `tag`, and the rest
+/// summed.
+fn clients(s: &Stats, tag: &str) -> String {
+    let r = &s.requests;
+    let mut rows = String::new();
+    for c in r.by_client.iter().take(TOP_CLIENTS) {
+        rows.push_str(&row(&format!("{} {}{tag}", c.client, c.version), c.n));
+    }
+    let others = r.other_clients
+        + r.by_client
+            .iter()
+            .skip(TOP_CLIENTS)
+            .map(|c| c.n)
+            .sum::<u64>();
+    if others > 0 {
+        rows.push_str(&row(&format!("Others{tag}"), others));
+    }
+    rows
+}
+
+/// The aggregate sections of a G2-only cache.
+fn numbers(h: &mut String, s: &Stats) {
+    let run = &s.cron;
+    let as_of = as_of(s);
     let _ = write!(
         h,
         "<h2>Network <span class=\"m\">{as_of}</span></h2><table>{}{}{}</table>",
@@ -103,14 +237,10 @@ fn numbers(h: &mut String, s: &Stats) {
         let _ = write!(
             h,
             "<h2>Last cron run <span class=\"m\">{} · {} ms</span></h2>\
-             <p>{} picked · {} verified · {} full · {} dead · {} skipped</p>",
+             <p>{}</p>",
             utc(run.last_run_at),
             run.last_run_ms,
-            run.picked,
-            run.verified,
-            run.alive_full,
-            run.dead,
-            run.skipped_budget,
+            outcome(run),
         );
     }
     let r = &s.requests;
@@ -121,18 +251,7 @@ fn numbers(h: &mut String, s: &Stats) {
         s.sample_rate,
         row("Total", r.total),
     );
-    for c in r.by_client.iter().take(TOP_CLIENTS) {
-        h.push_str(&row(&format!("{} {}", c.client, c.version), c.n));
-    }
-    let others = r.other_clients
-        + r.by_client
-            .iter()
-            .skip(TOP_CLIENTS)
-            .map(|c| c.n)
-            .sum::<u64>();
-    if others > 0 {
-        h.push_str(&row("Others", others));
-    }
+    h.push_str(&clients(s, ""));
     let _ = write!(
         h,
         "</table><h2>Health, last {} h</h2><p>D1 errors {} · degraded responses {}</p>",
@@ -181,7 +300,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::stats::{CronRun, CronSummary, HubCounts, Totals, compose, hourly};
+    use crate::stats::{CronSummary, HubCounts, Totals, compose, hourly};
 
     const NOW: u64 = 1_792_744_200; // 2026-10-23 08:30:00 UTC
 
@@ -225,7 +344,80 @@ mod tests {
             canonical_url: "http://gwc.example.org/",
             git_sha: "a1b2c3d",
             stats: s,
+            classic: Classic::Off,
         })
+    }
+
+    fn both(g2: Option<&Stats>, classic: Classic) -> String {
+        render(&Page {
+            canonical_url: "http://gwc.example.org/",
+            git_sha: "a1b2c3d",
+            stats: g2,
+            classic,
+        })
+    }
+
+    #[test]
+    fn with_g1_off_the_page_is_the_golden_one() {
+        // Rendered before the page knew G1 (v0.8.0), so a G2-only cache sees
+        // no change. The version is the only part a release moves.
+        let html = page(Some(&stats(3))).replace(&crate::product_id(), "PRODUCT");
+        assert_eq!(html, include_str!("../testdata/landing-g2.html").trim_end());
+    }
+
+    #[test]
+    fn with_g1_off_the_page_names_g2_only() {
+        let html = page(Some(&stats(3)));
+        assert_eq!(html.matches("gwc-edge — Gnutella2 Web Cache").count(), 2);
+        for absent in ["G1", "Gnutella and", "net=gnutella", "Verified hosts"] {
+            assert!(!html.contains(absent), "{absent}");
+        }
+    }
+
+    #[test]
+    fn with_g1_on_each_number_and_client_names_its_network() {
+        let g2 = stats(crate::stats::MAX_CLIENTS);
+        let mut g1 = stats(1);
+        g1.hubs.verified = 7;
+        g1.requests.total = 48;
+        g1.requests.by_client[0].client = "WSHR".into();
+        g1.requests.by_client[0].n = 8;
+        let html = both(Some(&g2), Classic::On(&g1));
+        assert_eq!(
+            html.matches("gwc-edge — Gnutella and Gnutella2 Web Cache")
+                .count(),
+            2,
+            "the title and the heading"
+        );
+        let cells = |label: &str, a: &str, b: &str| {
+            format!("<td>{label}</td><td class=\"n\">{a}</td><td class=\"n\">{b}</td>")
+        };
+        assert!(html.contains(&cells("", "G2", "G1")));
+        assert!(html.contains(&cells("Verified hosts", "31", "7")));
+        assert!(html.contains(&cells("Total", "9872", "48")));
+        assert!(html.contains(&cells("D1 errors", "3", "3")));
+        assert!(html.contains("RAZA 2.7.10.0-abcdefg · G2"));
+        // Far fewer requests than any listed G2 client, and still shown.
+        assert!(html.contains("WSHR 2.7.10.0-abcdefg · G1"));
+        assert!(html.contains("Others · G2"));
+        assert!(!html.contains("Others · G1"));
+        assert!(html.contains("href=\"/stats?net=gnutella\""));
+    }
+
+    #[test]
+    fn g1_numbers_that_cannot_be_read_leave_the_g2_ones() {
+        let html = both(Some(&stats(2)), Classic::Unavailable);
+        assert!(html.contains("<td class=\"n\">31</td><td class=\"n\">–</td>"));
+        assert!(html.contains("G1 statistics are unavailable"));
+        assert!(html.contains("G1 <span class=\"m\">unavailable"));
+        assert!(both(None, Classic::On(&stats(1))).contains("Statistics are unavailable"));
+    }
+
+    #[test]
+    fn both_networks_under_8kb_with_maximum_data() {
+        let s = stats(crate::stats::MAX_CLIENTS);
+        let html = both(Some(&s), Classic::On(&s));
+        assert!(html.len() < MAX_BYTES, "{} bytes", html.len());
     }
 
     #[test]
@@ -274,6 +466,7 @@ mod tests {
             canonical_url: "http://gwc.example.org/gwc.php",
             git_sha: "a1b2c3d",
             stats: None,
+            classic: Classic::Off,
         });
         assert!(!html.contains("final <b>/</b>"), "{html}");
         assert!(html.contains("cannot use https://.</p>"));
@@ -325,6 +518,8 @@ mod tests {
         let mut s = stats(1);
         s.requests.by_client[0].client = "<b>".into();
         assert!(page(Some(&s)).contains("&lt;b&gt;"));
+        let html = both(Some(&stats(0)), Classic::On(&s));
+        assert!(html.contains("&lt;b&gt;") && !html.contains("<b> 2.7"));
     }
 
     #[test]

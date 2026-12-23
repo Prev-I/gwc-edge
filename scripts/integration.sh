@@ -907,8 +907,27 @@ g2_run_cron
 # unverified, the one candidate is both.
 [ "$(g2_counts)" = 'caches=50 hubs_live=2 hubs_unverified=1' ] || fail "G2 cron counters after the cap: $(g2_counts)"
 
+# Both networks have run: the landing page shows a number for each. A G1 run
+# drops the cached page as a G2 run does.
+landing_page() { curl "${curl_opts[@]}" -H "Host: $canonical_host" "$base"; }
+caches_row='<td>Known caches</td><td class="n">[0-9]+</td><td class="n">'
+page="$(landing_page)"
+grep -Fq '<h1>gwc-edge — Gnutella and Gnutella2 Web Cache</h1>' <<<"$page" || fail "landing with G1 on: $page"
+grep -Eq "${caches_row}[0-9]+</td>" <<<"$page" || fail "landing lacks a number for each network: $page"
+grep -Eq '<td>NIUM[^<]* · G1</td>' <<<"$page" || fail "landing lacks the G1 client: $page"
+landing_cache() { curl "${curl_opts[@]}" -o /dev/null -D - -H "Host: $canonical_host" "$base" | tr -d '\r' | grep -i '^X-GWC-Cache:'; }
+[[ "$(landing_cache)" == *hit ]] || fail "a complete landing page was not cached"
+curl -fsS "$g1_trigger" >/dev/null
+[[ "$(landing_cache)" == *miss ]] || fail "a G1 run left the old landing page cached"
+
 # Break only this disposable database and check the failed run's log kind.
 g1_sql "ALTER TABLE snapshots RENAME TO unavailable" >/dev/null
+# The G2 cron drops the cached page. G1's numbers are gone, G2's stay.
+g2_run_cron
+page="$(landing_page)"
+grep -Eq "${caches_row}–</td>" <<<"$page" || fail "landing with the G1 database broken: $page"
+# A page with a gap is never cached.
+[[ "$(landing_cache)" == *miss ]] || fail "landing with the G1 database broken was cached"
 curl -fsS "$g1_trigger" >/dev/null
 deadline=$((SECONDS + 5))
 until grep -F '"kind":"cron_g1"' "$log" | grep -F '"event":"cron_failed"' >/dev/null; do
