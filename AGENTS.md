@@ -30,6 +30,8 @@ docs/protocol.md    the protocol authority: GWC v2 as Shareaza speaks it, with c
 docs/adr/           one record per decision; change a decision with a new record
 docs/spec/          verbatim copies of the published GWC specs (GNU FDL), never edited; README.md is ours
 docs/operations.md  logs, /stats, /healthz, and the expected failure modes
+docs/deploying.md   your own cache: from a fork or by hand, zone settings, getting listed
+docs/development.md  tools, tests, fuzzing
 docs/field-test-plan.md  how to prove the deployed cache with real Shareaza clients and hubs
 scripts/smoke.sh    wrangler dev + local D1 + /healthz and --prod checks (also run in CI);
                     `--prod <url>` checks a deployed cache as Shareaza sees it
@@ -81,7 +83,7 @@ After changing `mise.toml`, run `mise lock` and commit both `mise.lock` and
 `.mise/locks/`, deleting version directories under `.mise/locks/` that
 `mise.lock` no longer references. The stable Rust version is repeated in
 `.github/workflows/ci.yml` (both `install_args` and the toolchain check) and
-the README's install line: change them in the same commit. `deploy.yml` names
+`docs/deploying.md`'s install line: change them in the same commit. `deploy.yml` names
 only mise's own version: it installs the other tools at the versions the
 deployed commit's own `mise.toml` pins (ADR-0029). Three workflows use the
 runner's own tools on purpose: the deploy gate's step (`scripts/ci-gate.mjs`,

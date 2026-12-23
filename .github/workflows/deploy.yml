@@ -1,15 +1,15 @@
 name: deploy
 
 # Deploys a release tag to Cloudflare after CI passed on it, or on demand
-# (ADR-0029, ADR-0015, README "Deploy from GitHub"). A merge to main deploys
+# (ADR-0029, ADR-0015, docs/deploying.md "Deploy from GitHub"). A merge to main deploys
 # nothing: the owner pushes an annotated tag vMAJOR.MINOR.PATCH on the merged
 # release commit, ci runs on it, and this workflow follows a green run. By
 # hand, start it from main with the tag as the `tag` input; `rollback` lets it
 # deploy a tag lower than the highest. Configuration lives in the repository,
 # not in the committed wrangler.jsonc:
 #   secrets   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, in the `production`
-#             environment, limited to the main branch (README, "Deploy from
-#             GitHub"), so no other branch's workflow can read them
+#             environment, limited to the main branch (docs/deploying.md,
+#             "Deploy from GitHub"), so no other branch's workflow can read them
 #   variable  GWC_CANONICAL_URL   the cache's public http:// URL
 #   variable  GWC_ADVERTISE       optional: on advertises this cache to
 #             verified caches (ADR-0021); unset means off
@@ -103,7 +103,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$GWC_CANONICAL_URL" ]; then
-            echo "::notice::Not deployed: set the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets and the GWC_CANONICAL_URL variable (README, Deploy from GitHub)."
+            echo "::notice::Not deployed: set the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets and the GWC_CANONICAL_URL variable (docs/deploying.md, Deploy from GitHub)."
             echo "ok=false" >> "$GITHUB_OUTPUT"
           else
             echo "ok=true" >> "$GITHUB_OUTPUT"

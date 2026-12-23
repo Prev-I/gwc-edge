@@ -11,6 +11,9 @@ rejected it is not a decision, and may be revised. Its status line then changes
 once, to *accepted* or *rejected*, along with its row below. It keeps its
 number either way, and from then on the rule above applies.
 
+Older records refer to deployment instructions in the README. Those
+instructions are now in the [deployment guide](../deploying.md).
+
 | ADR | Decision |
 |---|---|
 | [0001](0001-d1-for-all-state.md) | D1, not KV, holds all state |
