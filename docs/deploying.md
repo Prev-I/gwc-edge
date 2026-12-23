@@ -236,8 +236,8 @@ is why this check exists. GitHub disables scheduled workflows after 60 days
 without repository activity: re-enable it in the Actions tab when that
 happens.
 
-`.github/workflows/g1-guard.yml` runs every hour while `GWC_G1_DATABASE_ID`
-is set. It projects the account's daily quotas, and when one is about to run
+`.github/workflows/g1-guard.yml` checks every hour, with up to four scheduled
+attempts, while `GWC_G1_DATABASE_ID` is set. It projects the account's daily quotas, and when one is about to run
 out it deploys with G1 off and opens an issue (`docs/operations.md`, "The G1
 soak"). It needs the repository secrets `CLOUDFLARE_ANALYTICS_TOKEN` and
 `CLOUDFLARE_ACCOUNT_ID`.

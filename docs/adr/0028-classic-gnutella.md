@@ -63,6 +63,10 @@ the owner still deletes the variable
 a Foxy vendor is already blanked in every host line and the G1 handshake rejects
 a Foxy user agent. The decision is unchanged.
 
+Note, 2026-12-23: gate 4's soak started on 2026-12-22 at 21:36 UTC with v0.8.0.
+On its first day no host had registered on G1, and the owner decided to release
+v0.8.1 and start the week again from that deploy. The decision is unchanged.
+
 ## Isolation
 
 Give G1 its own D1 binding (`G1_DB`) with the same migrations. Use separate
