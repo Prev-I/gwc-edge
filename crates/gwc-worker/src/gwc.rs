@@ -59,10 +59,12 @@ pub async fn handle(
         }
     };
     probe.net = Some(q.net.clone());
+    probe.capital_codes = q.capital_codes();
+    let q = &q;
     let client = Some((q.client.vendor.as_str(), q.client.version.as_str()));
     if gwc_core::policy::is_denied(&q.client.vendor, &config.denylist) {
         let lines = if q.is_update() {
-            update_reply(Err(Refusal::ClientNotSupported))
+            update_reply(q, Err(Refusal::ClientNotSupported))
         } else {
             Vec::new()
         };
@@ -74,10 +76,10 @@ pub async fn handle(
             None,
         );
     }
-    let key = Key::new(Kind::of(&q), client, https);
+    let key = Key::new(Kind::of(q), client, https);
     let limited = Key::new(Kind::Limited, client, https);
     // Only what can cost D1 is limited: file gets and updates on served networks.
-    let rate_kind = RateKind::of(&q).filter(|_| q.net.served());
+    let rate_kind = RateKind::of(q).filter(|_| q.net.served());
     let admission = match rate_kind {
         Some(kind) => limiter::admit(env, source, kind, q.net == Net::Gnutella).await,
         None => Admission::Allowed,
@@ -85,13 +87,13 @@ pub async fn handle(
     if admission == Admission::Limited {
         // Over the limit: the same successful reply, without data or storage.
         let lines = if q.is_update() {
-            update_reply(Ok(()))
+            update_reply(q, Ok(()))
         } else {
-            get_reply(&q, &[], &[], &config.canonical_url)
+            get_reply(q, &[], &[], &config.canonical_url)
         };
         return Answer::new(&lines, limited, Outcome::RateLimited, config, None);
     }
-    let mut answer = answer(&q, key, source, now, config, env, probe).await;
+    let mut answer = answer(q, key, source, now, config, env, probe).await;
     if admission == Admission::Unchecked {
         answer.rate_limit = Some(RATE_LIMIT_UNAVAILABLE);
     }
@@ -115,7 +117,7 @@ async fn answer(
         } else {
             Outcome::Ok
         };
-        let mut a = Answer::new(&update_reply(Ok(())), key, outcome, config, None);
+        let mut a = Answer::new(&update_reply(q, Ok(())), key, outcome, config, None);
         a.update = Some(stored);
         return a;
     }

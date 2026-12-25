@@ -1345,7 +1345,7 @@ test("update(): paced 61 s apart, clear of boundaries, records the operation; an
   run.arm();
   const sent = [];
   const sqls = [];
-  run.curl = () => { sent.push(Date.now()); return { status: 200, body: "i|update|OK\n" }; };
+  run.curl = () => { sent.push(Date.now()); return { status: 200, body: "I|update|OK\n" }; };
   run.sql = (s) => { sqls.push([Date.now(), [].concat(s).join(";")]); return { rows: [], all: [] }; };
   let label = "ip:full";
   const line = () => ({ outcome: "ok", update: label, kind: "update", invocation: "ok", threw: false, t: Date.now() });
@@ -1376,7 +1376,7 @@ test("update(): an update that carries an address goes out only with room before
     run.arm();
     run.tailReady = at(10, 0);
     const sent = [];
-    run.curl = () => { sent.push(Date.now()); return { status: 200, body: "i|update|OK\n" }; };
+    run.curl = () => { sent.push(Date.now()); return { status: 200, body: "I|update|OK\n" }; };
     run.sql = () => ({ rows: [], all: [] });
     const line = { outcome: "ok", update: "ip:full", kind: "update", invocation: "ok", threw: false };
     run.tail = liveTail({ cronEvents: ticksFrom(at(10, 0), (x) => x === at(10, 10) && false), request: async () => ({ line, count: 1 }), until: async () => { t.mock.timers.setTime(at(10, 17)); return true; } });
@@ -1407,7 +1407,7 @@ test("update(): a failed invocation, two lines for one nonce, a missing line and
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.UTC(2026, 11, 22, 10, 6, 30) });
   const run = fakeRun(t);
   run.arm();
-  run.curl = () => ({ status: 200, body: "i|update|OK\n" });
+  run.curl = () => ({ status: 200, body: "I|update|OK\n" });
   run.sql = () => ({ rows: [], all: [] });
   const ok = { outcome: "ok", update: "ip:full", kind: "update", invocation: "ok", threw: false };
   run.tail = liveTail({ request: async () => ({ line: { ...ok, invocation: "exception", threw: true }, count: 2 }) });

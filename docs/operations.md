@@ -193,9 +193,12 @@ safe side: G1 goes off.
   renders no G1 binding and no G1 schedule. G1's D1 cost ends with the
   redeploy, once runs already dispatched finish: the G1 schedule can fire once
   more after the deploy, and the Worker refuses it as `cron_misconfigured`
-  (ADR-0028, drill of 2026-12-22). While the variable stays set and a
-  projection stays over its limit, the guard does all of this again every
-  hour: another deploy and another comment.
+  (ADR-0028, drill of 2026-12-22). A WireShare client that sends an update
+  meanwhile still reads its `OK`. It would not from a release before 0.8.3,
+  with G1 on or off, and would ban the cache for good: do not go back to one
+  by hand. While the variable stays set and a projection stays over its limit,
+  the guard does all of this again every hour: another deploy and another
+  comment.
   - **Which tag it deploys.** The tag production runs: `scripts/g1-guard.mjs
     release-tag` takes the release tags from the highest down, at most ten,
     and asks the deploy gate about each one (ADR-0029), as a run started by
@@ -211,7 +214,8 @@ safe side: G1 goes off.
   - **Do not start `ci` again on the release production runs during the
     soak.** While that run is in progress, or if it turns red, the gate no
     longer passes the tag production runs, and a switch-off in that window
-    deploys the release before it as a rollback.
+    deploys the release before it as a rollback. For 0.8.3 that is
+    0.8.2, whose replies make WireShare ban the cache.
   - **A D1 quota that is already used up.** D1 refuses every query until 00:00
     UTC, so the `g1_off` deploy fails at its migration step. The way out is
     to delete the variable and deploy again after 00:00 UTC.

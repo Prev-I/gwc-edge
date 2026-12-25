@@ -19,6 +19,8 @@ pub struct Probe {
     failed: bool,
     /// The selected pool, shared by the request log, counter and health flush.
     pub net: Option<gwc_core::query::Net>,
+    /// Whether the reply's line codes are capitals (`Query::capital_codes`).
+    pub capital_codes: bool,
 }
 
 impl Probe {

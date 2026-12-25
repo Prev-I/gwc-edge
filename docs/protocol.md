@@ -374,6 +374,31 @@ address, coalescing and URL checks. No G2 records cross over.
   `i|nets` and `i|pong`, but another verifier needs the pong. A get
   without a ping has neither line. On G1, `support=1` adds a second
   support line for `gnutella` (ADR-0024). Updates still get period then OK.
+  An update that asks for a pong gets it before them. Gnutonium asks when it
+  announces itself, and a reply alone marks a cache verified only when it names
+  the network, as the pong does (`src/discovery/gwebcache/policy.ts`,
+  `acceptResponse`).
+- Every line of a reply to a well-formed G1 request starts with a capital
+  `I|`, `U|` or `H|`, as `GWC2 §Step 3` writes them. This page writes them in
+  lowercase, as G2 replies carry them. WireShare reads only capitals
+  (`TcpBootstrapImpl.java:294-402`). It bans a cache for good (`:404-454`)
+  after an update without `I|update|OK` or a bare `OK`, and after a pong whose
+  fourth field is there but does not list `gnutella` between hyphens. Its other
+  bans are for replies this cache never sends. Shareaza, Envy, GnucDNA and Gnutonium
+  ignore the case.
+- With G1 off, the reply to an update on `gnutella` keeps the capitals, so that
+  WireShare does not ban the cache before G1 comes back. A get stays in
+  lowercase, because WireShare would ban a cache for a pong that it can read
+  and that lists `gnutella2` alone.
+- A G1 list leaves out caches whose URL some readers refuse
+  (`cache_url::is_portable`): an IP address as host, a top-level domain that is
+  not all letters, a host whose second character is not a letter or digit, or a
+  path with anything but letters, digits and `/.~_-`. Cachechu
+  (`index.php:36`, `:350-369`) refuses all of these, and GnucDNA
+  (`GnuCache.cpp:1071-1074`, `:1205-1232`) only the characters. Each counts the
+  whole reply as a failure over one URL it refuses, and drops the cache when
+  that repeats. This cache's own URL is always listed, so with
+  G1 on it should be a plain one too.
 - Send the 0.6 leaf handshake with `Accept: application/x-gnutella-packets`
   (`SN:329,366-367`) and `Accept-Encoding: deflate` for gtk-gnutella.
   Close before exchanging packets. Require an explicit `X-Ultrapeer: True`
@@ -417,7 +442,7 @@ address, coalescing and URL checks. No G2 records cross over.
 - HTTP `200 OK`, `Content-Type: text/plain; charset=utf-8`,
   `Cache-Control: no-store, no-transform`.
 - The body is ASCII, with every line ending in `\n`, the last one included.
-- Lines start only with `h|`, `u|` or `i|`.
+- Lines start only with `h|`, `u|` or `i|`, in capitals on G1 (see above).
 
 **This cache's own URL:**
 - It is one canonical `http://` URL: the `CANONICAL_URL` variable, validated by
@@ -481,7 +506,8 @@ address, coalescing and URL checks. No G2 records cross over.
     URL we do not keep, a G1 update from a dual-mode hub.
   - Each part of a combined `ip=` + `url=` update is judged separately (see
     "What gwc-edge stores"). The reply is the same either way.
-  - The period line comes first, because Shareaza stops reading at `OK`.
+  - The period comes before the `OK`, because Shareaza stops reading there. On
+    G1, a requested pong comes before both (see above).
   - 3600 is Shareaza's own default. Each hub is gated globally to one update an
     hour anyway (`DS:863`), so a lower value would only raise this cache's share.
 - **Denylisted clients** get one `i|update|WARNING|client not supported` line.
@@ -672,7 +698,7 @@ The Status column uses these values:
 | Clients must send `client`: a 4-character ID of uppercase letters plus up to 16 version characters (`GWC2 §Step 2`). | Required. Without it, or when its first 4 characters are not all letters or digits, the reply is `i\|error\|client required` or `i\|error\|client needs a 4-character vendor code`. The vendor is the first 4 characters, uppercased; digits and lowercase letters are accepted too. The version is the rest, or `version=` when given, ending at its first character outside `[A-Za-z0-9._-]` and cut to 16 characters ("Cache URL validity" says why). | conforms |
 | Parameter order does not matter, and each appears once (`GWC2 §Step 2`). | Order is ignored. If a parameter repeats, the first occurrence wins. | conforms |
 | Values are escape-encoded (RFC 1738) (`GWC2 §Step 2`). | Decoded as `application/x-www-form-urlencoded`, so `+` also decodes to a space. | conforms |
-| Lines are `x\|field\|…`, with `I`, `U` and `H` in capitals (`GWC2 §Step 3`). | Written `i\|`, `u\|` and `h\|` in lowercase. The same clause lets a line start with any letter or digit and asks parsers to be general. Shareaza matches the first field case-insensitively (see "Reading a get response"). The wiki uses lowercase too. | variant |
+| Lines are `x\|field\|…`, with `I`, `U` and `H` in capitals (`GWC2 §Step 3`). | Written `i\|`, `u\|` and `h\|` in lowercase on G2, and in capitals on G1, where WireShare requires them. The same clause lets a line start with any letter or digit and asks parsers to be general. Shareaza matches the first field case-insensitively (see "Reading a get response"). The wiki uses lowercase too. | variant |
 | `I\|pong\|<version string>` answers a ping (`GWC2 §Step 3`). | `i\|pong\|gwc-edge <version>\|gnutella2`. The networks field is the wiki's 2.1 extension, and `GWC2 §Step 3` itself tells clients to expect extra fields after the version. | conforms |
 | `I\|update\|OK` on success (`GWC2 §Step 3`). | `i\|update\|OK`, preceded by `i\|update\|period\|3600`, because Shareaza stops reading at `OK`. | conforms |
 | `I\|update\|WARNING\|…` with `You came back too early`, `Rejected IP` or `Rejected URL` (`GWC2 §Step 3`, `§Step 4`). | Never sent to a legitimate client. Declined and rate-limited updates get the same `OK`, and the data is not stored. Shareaza counts any reply without `OK` as a failure, and `You came back too early` as an explicit one (`DS:1898-1909`). | deviation (#3, #12, approved) |
@@ -683,7 +709,7 @@ The Status column uses these values:
 | Updates are `update=1` with `ip=<ip>:<port>` and/or `url=<url>`, and the IP is checked against the address the server sees (`GWC2 §Step 4`). | A hub is stored only when `ip=` equals `CF-Connecting-IP`. Any other address is declined without a warning (see "What gwc-edge stores"). | conforms (the check); deviation for the reply (#3) |
 | Updates sent too early are rejected; once an hour is the norm (`GWC2 §Step 4`). | 1 update per 60 s per source, the longest period the binding allows (ADR-0005). The binding is approximate, counts per data centre, and fails open. A hub's row is written at most once per 30 min whatever the rate. A source can still submit a new `url=` every 60 s; those are held to 3 per host and 50 in all, and stay `pending` until verified. The reply is `OK` either way (#3). | variant for hubs; deviation for `url=`, bounded by the caps and verification |
 | `get=1` returns hosts and/or URLs (`GWC2 §Step 5`). | A `get` naming neither `hostfile` nor `urlfile` returns both. Shareaza always names one. | conforms |
-| "Updates can be combined with Gets and Pings" (`GWC2 §Step 2`); the example reply to an update with a ping is `I\|pong\|…` then `I\|update\|…` (`GWC2 §Step 3`). | A query carrying `ip=` or `url=` is answered as an update only: no pong, no hosts, no caches (`gwc-worker` `gwc::handle`). Pings and gets combine with each other. Shareaza never combines an update with either (see "Requests Shareaza sends"). | deviation |
+| "Updates can be combined with Gets and Pings" (`GWC2 §Step 2`); the example reply to an update with a ping is `I\|pong\|…` then `I\|update\|…` (`GWC2 §Step 3`). | A query carrying `ip=` or `url=` is answered as an update only: no pong, no hosts, no caches, except that on G1 a requested pong comes first (`gwc-worker` `gwc::handle`). Pings and gets combine with each other. Shareaza never combines an update with either (see "Requests Shareaza sends"). | deviation |
 | URLs always begin with `http://`, in requests and responses (`GWC1 §2.2`, `GWC2 §Step 1`, `§Step 3`). | Only `http://` URLs are stored and served, and `CANONICAL_URL` must be one (see "Cache URLs"). | conforms |
 | Hosts are numerical `ip:port`, with no leading zeros (`GWC2 §Step 1`, `§Step 2`). | Only canonical dotted-quad IPv4 addresses are stored, so every `h\|` line is canonical (see "Hub addresses"). | conforms |
 | `net=<name>` selects a network. An unsupported one gets `I\|net-not-supported`, and its updates are kept as "redirect" URLs (`GWC2 §Extras: network`). | Only `gnutella2` is served. A get with any other `net` gets only the self line (a lone ping still gets the pong), with no `net-not-supported` line, and nothing is stored. Storing foreign-network URLs as redirects is not implemented (this cache serves G2 only). The `net-not-supported` line, which the clause requires, is omitted; Shareaza ignores unknown `i\|` lines, so adding it would change nothing for the oracle. | deviation |
@@ -740,7 +766,7 @@ what `gwc-edge` does. "Approved" means the project owner decided it.
 | # | Project brief | Shareaza | gwc-edge | Status |
 |---|---|---|---|---|
 | 1 | Every client sends `client=XXXX` and `version=`. | G2 requests glue the version onto `client` and send no `version=` (`DS:1423`, `DS:1862`). | Vendor = first 4 characters of `client`. Version = `version=` if present, else the rest of `client`. | resolved |
-| 2 | `ping` and `get` are separate requests; hosts and caches can be asked together. | Every G2 get carries `ping=1`, and hosts and caches are always separate requests (`DS:1413-1422`). | Gets and pings combine freely: pong, then the support line if asked (ADR-0024), then hosts, then caches. An update is answered as an update only (see the conformance table). | resolved |
+| 2 | `ping` and `get` are separate requests; hosts and caches can be asked together. | Every G2 get carries `ping=1`, and hosts and caches are always separate requests (`DS:1413-1422`). | Gets and pings combine freely: pong, then the support line if asked (ADR-0024), then hosts, then caches. An update is answered as an update only, with the pong on G1 if asked (see the conformance table). | resolved |
 | 3 | Rate-limited update → `i\|update\|WARNING\|too many requests`; invalid update → WARNING. | Any update reply without `OK` is a failure, and 2 failures remove the cache (`DS:1898`, `DS:1942`, `Set:344`). Hubs send third-party URLs and alternate G1/G2 updates (`DS:1298`, `DS:872-881`). | `i\|update\|period\|3600` + `i\|update\|OK` for everything except denylisted clients: accepted, merged, rate-limited and declined updates alike. | **approved** (decision A, extended) |
 | 4 | Denylisted client, empty cache, G1 → empty hostfile. | A get that adds nothing is a failure (`DS:1794-1802`), and removal deletes the G2 entry too (`DS:2153-2156`). | Every hostfile/urlfile get ends with the cache's own `u\|` line, G1 included. Only denylisted clients get an empty body. | **approved** (decision B, and the G1 follow-up) |
 | 5 | The update period hint was proposed as 600 s. | `m_nUpdatePeriod` defaults to 3600 s (`DS:2139`, `Set:343`). | 3600. | resolved (corrects our own proposal) |

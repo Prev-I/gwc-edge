@@ -15,7 +15,7 @@
 
 use std::net::SocketAddrV4;
 
-use crate::cache_url::CacheUrl;
+use crate::cache_url::{CacheUrl, is_portable};
 use crate::query::{Net, Query};
 
 /// The G2 network named by the support line (ADR-0024), even with G1 enabled.
@@ -179,6 +179,25 @@ pub fn render(lines: &[Line]) -> String {
     body
 }
 
+/// A rendered body with each line's first letter in capitals, for the queries
+/// that [`Query::capital_codes`] names. The GWC2 specification writes `I`, `U`
+/// and `H`, and `WireShare` reads no other case: to it an update answered in
+/// lowercase has no `OK`, and it bans the cache for good
+/// (`TcpBootstrapImpl.java:294-454`). G2 replies stay in lowercase.
+#[must_use]
+pub fn capital_codes(body: String) -> String {
+    let mut bytes = body.into_bytes();
+    let mut line_start = true;
+    for b in &mut bytes {
+        if line_start {
+            b.make_ascii_uppercase();
+        }
+        line_start = *b == b'\n';
+    }
+    // Changing the case of ASCII letters keeps the text valid.
+    String::from_utf8(bytes).unwrap_or_default()
+}
+
 /// Lines for a get (and/or ping) from a client that is not denylisted.
 /// Denylisted clients get an empty body, which Shareaza counts as a failure
 /// (`:1794-1802`) and, after two, drops this cache: the intended outcome.
@@ -194,6 +213,8 @@ pub fn render(lines: &[Line]) -> String {
 /// - A rate-limited get is answered by calling this with no hosts and no
 ///   caches: Shareaza still counts it a success, and no D1 row is read.
 /// - `self_url` is not repeated if it is also among `caches`.
+/// - A G1 list leaves out caches whose URL some readers refuse
+///   ([`is_portable`]). `self_url` always stays.
 #[must_use]
 pub fn get_reply(
     q: &Query,
@@ -227,6 +248,7 @@ pub fn get_reply(
             caches
                 .iter()
                 .filter(|c| !c.url.eq_ignore_ascii_case(&self_url.url))
+                .filter(|c| g2 || is_portable(&c.url))
                 .cloned()
                 .map(Line::Url),
         );
@@ -244,14 +266,23 @@ pub fn get_reply(
 ///
 /// `Ok(())` covers everything a legitimate client can send: stored, merged,
 /// rate-limited and declined updates alike are `i|update|OK`, preceded by the
-/// update period. The period line comes first because Shareaza stops reading
+/// update period. The period comes before the `OK`, because Shareaza stops reading
 /// at the first line containing `OK` (`:1898-1904`).
+///
+/// On G1 a requested pong comes first. Gnutonium asks for one when it
+/// announces itself, and a reply alone marks a cache verified only when it
+/// names the network, as the pong does (`policy.ts`, `acceptResponse`).
 #[must_use]
-pub fn update_reply(outcome: Result<(), Refusal>) -> Vec<Line> {
-    match outcome {
-        Ok(()) => vec![Line::UpdatePeriod(UPDATE_PERIOD), Line::UpdateOk],
-        Err(r) => vec![Line::UpdateWarning(r)],
+pub fn update_reply(q: &Query, outcome: Result<(), Refusal>) -> Vec<Line> {
+    if let Err(r) = outcome {
+        return vec![Line::UpdateWarning(r)];
     }
+    let mut lines = Vec::new();
+    if q.ping && q.net == Net::Gnutella {
+        lines.push(Line::ClassicPong);
+    }
+    lines.extend([Line::UpdatePeriod(UPDATE_PERIOD), Line::UpdateOk]);
+    lines
 }
 
 #[cfg(test)]
@@ -264,6 +295,7 @@ mod tests {
     use crate::cache_url::normalize;
     use crate::query::parse;
     use crate::shareaza_model::{self as shareaza, Outcome};
+    use crate::wireshare_model as wireshare;
 
     fn self_url() -> CacheUrl {
         normalize("http://gwc.example.org/").unwrap()
@@ -686,7 +718,8 @@ mod tests {
 
     #[test]
     fn accepted_update_succeeds_with_period_first() {
-        let lines = update_reply(Ok(()));
+        let q = parse("ip=8.8.4.4:6346&ping=1&net=gnutella2&client=RAZA").unwrap();
+        let lines = update_reply(&q, Ok(()));
         assert_eq!(lines, [Line::UpdatePeriod(UPDATE_PERIOD), Line::UpdateOk]);
         assert_eq!(shareaza::update(&render(&lines)), Outcome::Success);
     }
@@ -699,7 +732,8 @@ mod tests {
 
     #[test]
     fn refused_update_fails_but_never_removes() {
-        let body = render(&update_reply(Err(Refusal::ClientNotSupported)));
+        let q = parse("ip=8.8.4.4:6346&client=CRUX").unwrap();
+        let body = render(&update_reply(&q, Err(Refusal::ClientNotSupported)));
         assert_eq!(shareaza::update(&body), Outcome::Failure, "{body}");
         // The same reason must not remove us if it ever reached a get parser.
         assert_ne!(shareaza::get(&body, true, &[]), Outcome::Removed, "{body}");
@@ -754,5 +788,135 @@ mod tests {
             "i|support|gnutella2\ni|support|gnutella\n"
         );
         assert!(reply("ping=1&client=NIUM", true).ends_with("|gnutella-gnutella2\n"));
+    }
+    /// A reply as the Worker sends it, with G1 on or off.
+    fn sent(raw: &str, g1: bool, hosts: &[HostEntry], caches: &[UrlEntry]) -> String {
+        let q = parse(raw).unwrap().with_g1(g1);
+        let body = render(&if q.is_update() {
+            update_reply(&q, Ok(()))
+        } else {
+            get_reply(&q, hosts, caches, &self_url())
+        });
+        if q.capital_codes() {
+            capital_codes(body)
+        } else {
+            body
+        }
+    }
+
+    /// The identity `WireShare` puts in each request, and its three updates
+    /// (`TcpBootstrapImpl.java:112-248`).
+    const WSHR: &str = "net=gnutella&client=WSHR&version=6.0.2";
+    fn wireshare_updates() -> [String; 3] {
+        ["", "&ping=1", "&url=http%3A%2F%2Fa.example%2F"].map(|extra| {
+            format!("update=1&ip=8.8.4.4%3A6346{extra}&{WSHR}&uptime=9&x_leaves=1&x_max=30")
+        })
+    }
+
+    #[test]
+    fn wireshare_reads_every_classic_reply() {
+        let caches = [cache("http://other.example.org/", 10)];
+        let get = format!("get=1&{WSHR}");
+        let got = wireshare::read(
+            &sent(&get, true, &[host(1)], &caches),
+            wireshare::Request::Read,
+        );
+        assert_eq!(got.hosts, [host(1).addr]);
+        assert_eq!(
+            got.caches,
+            ["http://other.example.org/", "http://gwc.example.org/"]
+        );
+        assert!(!got.banned);
+        for raw in [
+            get, // rate-limited: no hosts and no caches
+            format!("ping=1&{WSHR}"),
+            format!("support=1&get=1&{WSHR}"),
+        ] {
+            let got = wireshare::read(&sent(&raw, true, &[], &[]), wireshare::Request::Read);
+            assert!(!got.banned, "{raw}");
+        }
+        for raw in wireshare_updates() {
+            let got = wireshare::read(&sent(&raw, true, &[], &[]), wireshare::Request::Update);
+            assert!(!got.banned, "{raw}");
+        }
+    }
+
+    #[test]
+    fn wireshare_does_not_ban_a_cache_with_g1_off() {
+        for raw in wireshare_updates() {
+            let got = wireshare::read(&sent(&raw, false, &[], &[]), wireshare::Request::Update);
+            assert!(!got.banned, "{raw}");
+        }
+        for raw in [format!("ping=1&{WSHR}"), format!("get=1&{WSHR}")] {
+            let got = wireshare::read(&sent(&raw, false, &[], &[]), wireshare::Request::Read);
+            assert!(!got.banned, "{raw}");
+        }
+    }
+
+    #[test]
+    fn capital_codes_change_nothing_else() {
+        let get = "get=1&hostfile=1&urlfile=1&client=RAZA&version=2.7.10.6";
+        let body = sent(get, true, &[host(1)], &[]);
+        assert_eq!(body, "H|8.8.4.4:6346|1\nU|http://gwc.example.org/|0\n");
+        assert_eq!(capital_codes(String::new()), "");
+        // Shareaza and another gwc-edge read them as they read lowercase.
+        assert_eq!(
+            shareaza::get(&body, false, &[&self_url().url]),
+            Outcome::Success
+        );
+        for g1 in [true, false] {
+            let update = sent("ip=8.8.4.4:6346&client=RAZA", g1, &[], &[]);
+            assert_eq!(update, "I|update|period|3600\nI|update|OK\n");
+            assert_eq!(shareaza::update(&update), Outcome::Success);
+        }
+        assert_eq!(
+            crate::ping::Reader::body(200)
+                .for_g1(true)
+                .close(sent(&crate::ping::classic_query(), true, &[], &[]).as_bytes()),
+            Some(crate::product_id())
+        );
+        // G2 replies, and other gets with G1 off, stay in lowercase.
+        for (raw, g1) in [
+            ("ip=8.8.4.4:6346&ping=1&net=gnutella2&client=RAZA", true),
+            (G2_HOSTS, true),
+            (G1_HOSTS, false),
+        ] {
+            let body = sent(raw, g1, &[], &[]);
+            assert!(!body.contains("I|") && !body.contains("U|"), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_classic_update_gets_the_pong_it_asks_for() {
+        let nium = "update=1&ip=8.8.4.4:6346&net=gnutella&ping=1&client=NIUM";
+        let body = sent(nium, true, &[], &[]);
+        assert_eq!(
+            body,
+            format!(
+                "I|pong|{}|gnutella-gnutella2\nI|update|period|3600\nI|update|OK\n",
+                crate::product_id()
+            )
+        );
+        assert_eq!(shareaza::update(&body), Outcome::Success);
+        assert!(!sent(nium, false, &[], &[]).contains("pong"));
+        let g2 = nium.replace("net=gnutella", "net=gnutella2");
+        assert_eq!(
+            sent(&g2, true, &[], &[]),
+            "i|update|period|3600\ni|update|OK\n"
+        );
+    }
+
+    #[test]
+    fn a_classic_list_leaves_out_urls_some_readers_refuse() {
+        let caches = [
+            cache("http://8.8.4.4/gwc.php", 1),
+            cache("http://a.example.org/x,y", 1),
+        ];
+        let urls = |net: &str| {
+            let raw = format!("get=1&urlfile=1&client=TEST&net={net}");
+            sent(&raw, true, &[], &caches).lines().count()
+        };
+        assert_eq!(urls("gnutella"), 1, "only this cache");
+        assert_eq!(urls("gnutella2"), 3);
     }
 }

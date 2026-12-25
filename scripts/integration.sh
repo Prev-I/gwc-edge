@@ -325,7 +325,7 @@ start_worker scripts/g1-test-worker.mjs -c "$g1_config"
 g1_get="$base?net=gnutella&get=1&spec=2&ping=1&client=NIUM&version=2.3.0"
 g1_register() {
   curl -fsS -H "CF-Connecting-IP: $1" \
-    "$base?client=NIUM&version=2.3.0&ip=$1:6346$2" | grep -Fxq 'i|update|OK' || fail "G1 update $1"
+    "$base?client=NIUM&version=2.3.0&ip=$1:6346$2" | grep -Fxq 'I|update|OK' || fail "G1 update $1"
 }
 # How many request lines in the Worker's log carry the update label $1. The
 # Worker's output is asynchronous, so callers wait for the count to move.
@@ -436,10 +436,14 @@ grep -Eiq '^X-Test-Writes: 0$' <<<"$headers" || fail "G1 case-variant duplicate:
 g1_expect_counts "after a lost URL race" 'caches=2 hubs_live=3 hubs_unverified=3'
 # 4.2.5.1 refuses the check as WireShare does, 4.2.5.2 with its role named.
 # They share a /24, so a hostfile lists one: the table must hold both as full.
-g1_register 4.2.5.2 ''
+# This one registers as WireShare does, which bans a cache for good unless it
+# reads an OK in capitals.
+curl -fsS -H 'CF-Connecting-IP: 4.2.5.2' \
+  "$base?update=1&ip=4.2.5.2%3A6346&ping=1&net=gnutella&client=WSHR&version=6.0.2&uptime=9&x_leaves=1&x_max=30" |
+  grep -Fxq 'I|update|OK' || fail "G1 update as WireShare sends it"
 g1_expect_counts "after a second full host" 'caches=2 hubs_live=4 hubs_unverified=4'
 before="$(curl -fsS "$g1_get")"
-[[ "$before" == 'i|pong|gwc-edge '*"|gnutella-gnutella2"$'\nu|'"$self_url|0" ]] || fail "G1 before verification: $before"
+[[ "$before" == 'I|pong|gwc-edge '*"|gnutella-gnutella2"$'\nU|'"$self_url|0" ]] || fail "G1 before verification: $before"
 
 # An unrecognised trigger must not accidentally run either verifier.
 scheduled="${base}cdn-cgi/local/scheduled"
@@ -456,8 +460,8 @@ done
 grep -Fq '"update":"url:race"' "$log" || fail "G1 case-variant insert did not race"
 curl -fsS "$g1_trigger" >/dev/null
 after="$(curl -fsS "$g1_get")"
-for want in 'h|4.2.2.1:6346|' 'h|4.2.5.1:6346|' 'h|4.2.10.1:6346|' \
-    'u|http://ping.example.net/Gwc|' 'u|http://sock.example.net:6348/|'; do
+for want in 'H|4.2.2.1:6346|' 'H|4.2.5.1:6346|' 'H|4.2.10.1:6346|' \
+    'U|http://ping.example.net/Gwc|' 'U|http://sock.example.net:6348/|'; do
   grep -Fq "$want" <<<"$after" || fail "G1 verification: $after"
 done
 stats="$(curl -fsS "${base}stats?net=gnutella")"

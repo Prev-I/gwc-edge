@@ -149,7 +149,8 @@ fn private_low_port_and_g1_updates_are_answered_ok_and_not_stored() {
         "?ip=4.2.2.4:6346&update=1&net=gnutella&client=RAZA&version=2.7.10.6",
         &[("CF-Connecting-IP", "4.2.2.4")],
     );
-    ok_reply(&g1);
+    // In capitals even with G1 off: WireShare bans a cache over a lowercase `i|`.
+    assert_eq!(g1.lines(), ["I|update|period|3600", "I|update|OK"]);
     ok_reply(&c.update_from("4.2.2.8", "4.2.2.8:6346", 1, 7300, 300, None)); // positive control
     cron(&c);
     assert_eq!(stats(&c)["hubs"]["total"], total + 1);

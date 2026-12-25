@@ -29,6 +29,32 @@ pub enum UrlError {
     Invalid,
 }
 
+/// Whether Cachechu, `GnucDNA` and `WireShare` accept this normalized URL in
+/// a G1 list.
+///
+/// The first two count the whole reply as a failure over one URL they refuse,
+/// and drop the cache when that repeats. Cachechu 1.6 wants a host name whose
+/// second character is a letter or digit, and a plain path (`index.php:36`,
+/// `:350-369`); `GnucDNA` wants plain characters (`GnuCache.cpp:1071-1074`,
+/// `:1205-1232`). `WireShare` splits a line at a comma. A one-letter domain such
+/// as `x.org` is left out too, though they accept it.
+#[must_use]
+pub fn is_portable(url: &str) -> bool {
+    let (mut in_host, mut tld) = (true, 0);
+    for &b in url.as_bytes().iter().skip("http://".len()) {
+        match b {
+            b'.' if in_host => tld = 0,
+            b'/' | b':' if in_host => in_host = false,
+            _ if in_host && b.is_ascii_alphabetic() => tld += 1,
+            // A digit or a hyphen: no alphabetic top-level domain so far.
+            _ if in_host => tld = i32::MIN,
+            _ if b.is_ascii_alphanumeric() || b"/-.~_".contains(&b) => {}
+            _ => return false,
+        }
+    }
+    tld > 1 && url.as_bytes().get(8).is_some_and(u8::is_ascii_alphanumeric)
+}
+
 /// Normalise a submitted URL the way Shareaza does before comparing
 /// (`:127-132`: trim, strip trailing `.` and `/`, restore one `/` if there was
 /// one), then validate it.
@@ -197,6 +223,31 @@ fn may_be_public(labels: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_plain_urls_are_portable() {
+        for url in [
+            "http://gwc.example.org/",
+            "http://example.org:8080/~me/g_w-c.php",
+            "http://gwc1.my-cache.example.org/a/b.php",
+        ] {
+            assert!(is_portable(url), "{url}");
+        }
+        for url in [
+            "http://8.8.4.4/gwc.php",
+            "http://8.8.4.4:8080/",
+            "http://example.org/a,b",
+            "http://example.org/a;b",
+            "http://example.org/a%20b",
+            "http://example.org/(a)",
+            "http://example.org/a:b",
+            "http://g.example.org/",
+            "http://x-files.example.org/",
+            "http://example.xn--p1ai/",
+        ] {
+            assert!(!is_portable(url), "{url}");
+        }
+    }
 
     #[test]
     fn migration_url_checks_match_max_len() {
