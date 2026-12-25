@@ -88,6 +88,9 @@ out cache URLs that some readers refuse. G2 replies are unchanged
 ([protocol](../protocol.md#optional-gnutella-prototype-adr-0028)). The decision
 is unchanged.
 
+Note, 2026-12-25: the owner decided to release that change as v0.8.3 and start
+gate 4's week again from its deploy. The decision is unchanged.
+
 ## Isolation
 
 Give G1 its own D1 binding (`G1_DB`) with the same migrations. Use separate
