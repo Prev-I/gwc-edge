@@ -434,6 +434,10 @@ headers="$(curl -fsS -D - -o /dev/null -H 'X-Test-Meter: 1' -H 'CF-Connecting-IP
   "$base?client=NIUM&url=http://ping.example.net/gwc" | tr -d '\r')"
 grep -Eiq '^X-Test-Writes: 0$' <<<"$headers" || fail "G1 case-variant duplicate: $headers"
 g1_expect_counts "after a lost URL race" 'caches=2 hubs_live=3 hubs_unverified=3'
+# 4.2.5.1 refuses the check as WireShare does, 4.2.5.2 with its role named.
+# They share a /24, so a hostfile lists one: the table must hold both as full.
+g1_register 4.2.5.2 ''
+g1_expect_counts "after a second full host" 'caches=2 hubs_live=4 hubs_unverified=4'
 before="$(curl -fsS "$g1_get")"
 [[ "$before" == 'i|pong|gwc-edge '*"|gnutella-gnutella2"$'\nu|'"$self_url|0" ]] || fail "G1 before verification: $before"
 
@@ -457,9 +461,14 @@ for want in 'h|4.2.2.1:6346|' 'h|4.2.5.1:6346|' 'h|4.2.10.1:6346|' \
   grep -Fq "$want" <<<"$after" || fail "G1 verification: $after"
 done
 stats="$(curl -fsS "${base}stats?net=gnutella")"
-for want in '"alive_full":1' '"dead":128' '"urlfile":8' '"other_net":0' '"advertise":"off"'; do
+for want in '"alive_full":2' '"dead":128' '"urlfile":8' '"other_net":0' '"advertise":"off"'; do
   grep -Fq "$want" <<<"$stats" || fail "G1 stats: $stats"
 done
+full="$(g1_sql "SELECT count(*) AS n FROM hubs WHERE status='alive_full' AND ip IN ('4.2.5.1','4.2.5.2')")"
+grep -q '"n": 2' <<<"$full" || fail "G1 full hosts: $full"
+# The pool fixtures below count on three hosts.
+g1_sql "DELETE FROM hubs WHERE ip='4.2.5.2';
+  UPDATE counts SET n=n-1 WHERE k='hubs_live';" >/dev/null
 [[ "$(curl -sS -o /dev/null -w '%{http_code}' "${base}stats")" == 503 ]] || fail "G1 stats leaked into G2"
 g2="$(curl -fsS "$base?get=1&net=gnutella2&client=RAZA")"
 [[ "$g2" == "u|$self_url|0" ]] || fail "G1 data leaked into G2: $g2"
@@ -914,7 +923,7 @@ caches_row='<td>Known caches</td><td class="n">[0-9]+</td><td class="n">'
 page="$(landing_page)"
 grep -Fq '<h1>gwc-edge — Gnutella and Gnutella2 Web Cache</h1>' <<<"$page" || fail "landing with G1 on: $page"
 grep -Eq "${caches_row}[0-9]+</td>" <<<"$page" || fail "landing lacks a number for each network: $page"
-grep -Eq '<td>NIUM[^<]* · G1</td>' <<<"$page" || fail "landing lacks the G1 client: $page"
+grep -Eq '<td>NIUM[^<]*</td><td></td><td class="n">[0-9]+</td>' <<<"$page" || fail "landing lacks the G1 client: $page"
 landing_cache() { curl "${curl_opts[@]}" -o /dev/null -D - -H "Host: $canonical_host" "$base" | tr -d '\r' | grep -i '^X-GWC-Cache:'; }
 [[ "$(landing_cache)" == *hit ]] || fail "a complete landing page was not cached"
 curl -fsS "$g1_trigger" >/dev/null

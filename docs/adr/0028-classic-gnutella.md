@@ -67,6 +67,14 @@ Note, 2026-12-23: gate 4's soak started on 2026-12-22 at 21:36 UTC with v0.8.0.
 On its first day no host had registered on G1, and the owner decided to release
 v0.8.1 and start the week again from that deploy. The decision is unchanged.
 
+Note, 2026-12-25: in the soak's first two days two WireShare ultrapeers
+registered and both were judged `dead`; the log of one check shows that it
+answered, with a `503`. WireShare refuses a leaf with a reason and
+`X-Try-Ultrapeers`, and no `X-Ultrapeer`, which the check required of every
+reply. The check now takes three WireShare reasons in a 503 as the role
+([protocol](../protocol.md#optional-gnutella-prototype-adr-0028)); every other
+reply still has to name it. The decision is unchanged.
+
 ## Isolation
 
 Give G1 its own D1 binding (`G1_DB`) with the same migrations. Use separate

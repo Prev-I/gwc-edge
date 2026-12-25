@@ -7,7 +7,7 @@
 //! | port | answers |
 //! |---|---|
 //! | base | a Shareaza hub with room: `200 OK`, G2 (verified) |
-//! | base + 1 | a full hub: `503 Maximum connections reached` with `X-Try-Hubs` (`alive_full`) |
+//! | base + 1 | a full hub: `503 Maximum connections reached` with `X-Try-Hubs` (`alive_full`); on G1, `WireShare`'s `503 Not Good Leaf` with no role (`alive_full`) |
 //! | base + 2 | a leaf: `503 Shielded leaf node` (dead) |
 //! | base + 3 | a GWebCache that answers like Cachechu: `i|pong|fake-cache 1.0|gnutella2` over HTTP to a request with `get` or `update`, a GWC1 `PONG fake-cache 1.0` to a bare ping |
 //! | base + 5 | a hub that never answers (the cron times out) |
@@ -21,7 +21,7 @@
 //! | base + 13 | base + 11's reply with a Skulls pong |
 //! | base + 14 | base + 11's replies with a `Content-Length` (the advertisement's body with no line end, so the length decides it), then the connection held open for 20 s |
 //! | base + 15 | base + 11's reply with no `Content-Length`, then the connection held open for 20 s |
-//! | base + 16 | a full hub like base + 1 that offers two fresh candidates (`4.2.3.1`, then the older `4.2.3.3`) |
+//! | base + 16 | a full hub like base + 1 that offers two fresh candidates (`4.2.3.1`, then the older `4.2.3.3`); on G1, a 503 that names its role (`alive_full`) |
 //!
 //! base + 4 is left closed, for a connection that is refused.
 
@@ -128,8 +128,12 @@ fn hub_full_two_fresh(request: &[u8]) -> Vec<u8> {
 
 fn full_hub_offering(request: &[u8], two_fresh: bool) -> Vec<u8> {
     if String::from_utf8_lossy(request).contains("Accept: application/x-gnutella-packets\r\n") {
-        return b"GNUTELLA/0.6 503 Maximum connections reached\r\nX-Ultrapeer: True\r\n\r\n"
-            .to_vec();
+        return if two_fresh {
+            b"GNUTELLA/0.6 503 Maximum connections reached\r\nX-Ultrapeer: True\r\n\r\n".to_vec()
+        } else {
+            // WireShare's refusal of a leaf: a reason, and no role.
+            b"GNUTELLA/0.6 503 Not Good Leaf\r\nX-Try-Ultrapeers: 9.9.9.9:6346\r\n\r\n".to_vec()
+        };
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)

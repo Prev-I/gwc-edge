@@ -533,7 +533,9 @@ two failed handshakes in a row, 10 minutes apart.
   see its replies' headers.
 - A `503` with `Shielded leaf node`, `Need an Ultrapeer`, `Ultrapeer
   disabled` or `Wrong Protocol` means it is not a hub; `timeout` or
-  `unreachable` usually means a firewall or a host that went away.
+  `unreachable` usually means a firewall or a host that went away. On
+  `gnutella`, a `503` that names no role is judged `dead` as well, whatever
+  sent it, except for three WireShare refusals (`docs/protocol.md`).
 
 **Rate limiter unavailable, or limits exceeded.** The Rate Limiting binding
 is approximate: Cloudflare counts per location ("local to the Cloudflare

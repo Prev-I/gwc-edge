@@ -29,7 +29,9 @@ below use short names:
 
 `DS:1423` means line 1423 of `DiscoveryServices.cpp` at that commit. In the
 code, a bare `:N` means `DiscoveryServices.cpp` unless the module names another
-file.
+file. The `.java` files are WireShare's, from
+<https://git.code.sf.net/p/wireshare/code> at commit
+`49c61f0e252b22e4c329ad1e92aadef319bc439e`.
 
 **How far the oracle is from the clients in the field:**
 - `DiscoveryServices.cpp` was last changed on 2017-03-27, when it was synced to
@@ -376,10 +378,17 @@ address, coalescing and URL checks. No G2 records cross over.
   (`SN:329,366-367`) and `Accept-Encoding: deflate` for gtk-gnutella.
   Close before exchanging packets. Require an explicit `X-Ultrapeer: True`
   or `X-Hub: True` (`SN:796-800`). A 200 means verified. A busy 503 with
-  that role means `alive_full`, as in Gnutonium 2.3.0. Reject the same
-  four non-capacity reasons as G2, contradictory roles, Foxy agents and
-  G2-only replies. If present, `Content-Type` must be the classic type
-  and `Accept` must include it.
+  that role means `alive_full`, as in Gnutonium 2.3.0. One 503 needs no role
+  header, since WireShare's never has one: the reasons `Not Good Leaf`,
+  `No Leaf Slots` and `Leaf Connection Failed`. WireShare, like the LimeWire
+  it continues, gives them only as an ultrapeer
+  (`ConnectionManagerImpl.java:898-974`, `HandshakeStatus.java:18-20`,
+  `HandshakeResponse.java:427-431`). It keeps five leaf slots for programs
+  outside its family and then refuses them, room or not. Any other 503
+  without a role is dead: GnucDNA answers `No QRP` as a leaf too.
+  Reject the same four non-capacity reasons as G2, contradictory roles,
+  Foxy agents and G2-only replies. If present, `Content-Type` must be the
+  classic type and `Accept` must include it.
 - Ping a submitted G1 cache with `ping=1&get=1&urlfile=1&net=gnutella`
   and the usual client and version. Cachechu answers a bare ping in GWC1
   format (ADR-0023). Require a v2 pong explicitly listing `gnutella`.

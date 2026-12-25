@@ -3,6 +3,11 @@
 **Status:** accepted, 2026-12-23. Amends ADR-0008 (the landing page) and
 ADR-0028 ("The landing page and `/healthz` still use the default database").
 
+Note, 2026-12-25: a client's label is now its column. The two client tables
+had one column of numbers, which stood under the heading "G1" of the table
+above for both networks. They are rows of that table, each count under its
+network. The decision is unchanged.
+
 ## Context
 With G1 on, the page still called the service a Gnutella2 web cache and showed
 only the G2 database's numbers. G1's hosts and clients appeared nowhere on it.

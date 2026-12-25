@@ -5,7 +5,8 @@
 //! third step. A Shareaza hub then just logs a dropped connection
 //! (`ShakeNeighbour.cpp:267-278`) and has no ban for it.
 //!
-//! Citations are to ansani/Shareaza@f24b0ce.
+//! Citations are to ansani/Shareaza@f24b0ce, and for `WireShare`'s `.java`
+//! files to `https://git.code.sf.net/p/wireshare/code` at 49c61f0.
 
 use std::net::SocketAddrV4;
 
@@ -87,7 +88,8 @@ impl Exchange {
     }
 
     /// Apply G2 rules by default. Classic peers must explicitly claim the
-    /// ultrapeer role, including on a capacity-related 503 (ADR-0028).
+    /// ultrapeer role, including on a capacity-related 503 (ADR-0028). The one
+    /// exception is `Reply::is_busy_wireshare`.
     #[must_use]
     pub fn verdict_for(&self, g1: bool) -> Verdict {
         if !g1 {
@@ -117,7 +119,7 @@ impl Exchange {
         match r.status {
             200 if ultrapeer => Verdict::Verified,
             // Apply the same non-capacity exclusions as for G2.
-            503 if ultrapeer => r.verdict(),
+            503 if ultrapeer || r.is_busy_wireshare() => r.verdict(),
             _ => Verdict::Dead,
         }
     }
@@ -271,6 +273,18 @@ impl Reply {
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
+    }
+
+    /// A `WireShare` ultrapeer refusing a leaf. Its 503 names no role, so the
+    /// reason stands for it: `WireShare`, like the `LimeWire` it continues,
+    /// gives these three only in its ultrapeer branch
+    /// (`ConnectionManagerImpl.java:945-974`, `HandshakeStatus.java:18-20`).
+    /// Other programs' refusals without a role include leaves, such as
+    /// `GnucDNA`'s `No QRP`, and stay dead.
+    fn is_busy_wireshare(&self) -> bool {
+        ["Not Good Leaf", "No Leaf Slots", "Leaf Connection Failed"]
+            .iter()
+            .any(|r| self.reason.eq_ignore_ascii_case(r))
     }
 
     /// Classify the hub.
@@ -722,6 +736,56 @@ mod tests {
             entries.join(",")
         ));
         assert_eq!(r.try_hubs().len(), MAX_TRY_HUBS);
+    }
+
+    /// `WireShare` 6.0 refusing a leaf: `createUltrapeerRejectIncomingResponse`
+    /// (`HandshakeResponse.java`) writes `X-Try-Ultrapeers` and nothing else.
+    const WIRESHARE_503: &str = "GNUTELLA/0.6 503 Not Good Leaf\r\n\
+        X-Try-Ultrapeers: 9.9.9.9:6346,1.0.0.1:6347\r\n\
+        \r\n";
+
+    #[test]
+    fn a_wireshare_refusal_without_a_role_is_a_busy_ultrapeer() {
+        let check = |raw: &str| Exchange::Reply(done(raw)).verdict_for(true);
+        assert_eq!(check(WIRESHARE_503), Verdict::AliveFull);
+        for busy in ["Not Good Leaf", "No Leaf Slots", "Leaf Connection Failed"] {
+            let raw = format!("GNUTELLA/0.6 503 {busy}\r\n\r\n");
+            assert_eq!(check(&raw), Verdict::AliveFull, "{busy}");
+            // What rules out a reply with a role rules this one out too.
+            for header in [
+                "X-Ultrapeer: False",
+                "Content-Type: application/x-gnutella2",
+                "Accept: application/x-gnutella2",
+                "User-Agent: Foxy/1",
+            ] {
+                let raw = format!("GNUTELLA/0.6 503 {busy}\r\n{header}\r\n\r\n");
+                assert_eq!(check(&raw), Verdict::Dead, "{busy}, {header}");
+            }
+        }
+        for unknown in [
+            // WireShare as a leaf, and off the network.
+            "We're Leaves",
+            "I'm Disconnected",
+            "Not Good Ultrapeer",
+            "No Ultrapeer Slots",
+            // GnucDNA in either role, to a peer without query routing.
+            "No QRP",
+            // Shareaza as a leaf, and before it knows the peer's role.
+            "Shielded leaf node",
+            "Duplicate connection",
+            // Reasons no known program gives: the match is exact.
+            "Not Good Leaf Node",
+            "Busy",
+            "",
+        ] {
+            let raw =
+                format!("GNUTELLA/0.6 503 {unknown}\r\nX-Try-Ultrapeers: 9.9.9.9:6346\r\n\r\n");
+            assert_eq!(check(&raw), Verdict::Dead, "{unknown}");
+        }
+        assert_eq!(
+            check("GNUTELLA/0.6 200 Not Good Leaf\r\n\r\n"),
+            Verdict::Dead
+        );
     }
 
     #[test]

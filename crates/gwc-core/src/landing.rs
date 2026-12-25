@@ -128,7 +128,7 @@ fn as_of(s: &Stats) -> String {
 }
 
 /// The aggregate sections of a cache that serves both networks. The clients
-/// are listed per network: in one ranking, G2's would push every G1 one out.
+/// are ranked per network: in one ranking, G2's would push every G1 one out.
 fn both_numbers(h: &mut String, g2: &Stats, g1: Option<&Stats>) {
     let pair = |label: &str, n: fn(&Stats) -> u64| {
         let classic = g1.map_or_else(|| "–".to_owned(), |s| n(s).to_string());
@@ -149,9 +149,8 @@ fn both_numbers(h: &mut String, g2: &Stats, g1: Option<&Stats>) {
     if g1.is_none() {
         h.push_str("<p class=\"m\">G1 statistics are unavailable right now.</p>");
     }
-    let networks = || [("G2", Some(g2)), ("G1", g1)];
     h.push_str("<h2>Last cron runs</h2>");
-    for (net, s) in networks() {
+    for (net, s) in [("G2", Some(g2)), ("G1", g1)] {
         match s.map(|s| &s.cron) {
             Some(run) if run.last_run_at > 0 => {
                 let _ = write!(
@@ -175,16 +174,13 @@ fn both_numbers(h: &mut String, g2: &Stats, g1: Option<&Stats>) {
     let _ = write!(
         h,
         "<h2>Requests, last {} h <span class=\"m\">estimated, 1 in {} sampled</span></h2>\
-         <table>{columns}{}</table>",
+         <table>{columns}{}{}{}</table>",
         g2.window_hours,
         g2.sample_rate,
         pair("Total", |s| s.requests.total),
+        clients(g2, ["", "<td></td>"]),
+        g1.map_or_else(String::new, |s| clients(s, ["<td></td>", ""])),
     );
-    for (net, s) in networks() {
-        if let Some(s) = s.filter(|s| s.requests.total > 0) {
-            let _ = write!(h, "<table>{}</table>", clients(s, &format!(" · {net}")));
-        }
-    }
     let _ = write!(
         h,
         "<h2>Health, last {} h</h2><table>{columns}{}{}</table>",
@@ -202,13 +198,20 @@ fn outcome(run: &CronRun) -> String {
     )
 }
 
-/// The rows of the busiest clients, each label ending in `tag`, and the rest
-/// summed.
-fn clients(s: &Stats, tag: &str) -> String {
+/// The rows of the busiest clients, and the rest summed. `before` and `after`
+/// are the empty cells around the count: they put it in its network's column.
+fn clients(s: &Stats, [before, after]: [&str; 2]) -> String {
     let r = &s.requests;
     let mut rows = String::new();
+    let mut push = |label: &str, n: u64| {
+        let _ = write!(
+            rows,
+            "<tr><td>{}</td>{before}<td class=\"n\">{n}</td>{after}</tr>",
+            esc(label)
+        );
+    };
     for c in r.by_client.iter().take(TOP_CLIENTS) {
-        rows.push_str(&row(&format!("{} {}{tag}", c.client, c.version), c.n));
+        push(&format!("{} {}", c.client, c.version), c.n);
     }
     let others = r.other_clients
         + r.by_client
@@ -217,7 +220,7 @@ fn clients(s: &Stats, tag: &str) -> String {
             .map(|c| c.n)
             .sum::<u64>();
     if others > 0 {
-        rows.push_str(&row(&format!("Others{tag}"), others));
+        push("Others", others);
     }
     rows
 }
@@ -251,7 +254,7 @@ fn numbers(h: &mut String, s: &Stats) {
         s.sample_rate,
         row("Total", r.total),
     );
-    h.push_str(&clients(s, ""));
+    h.push_str(&clients(s, ["", ""]));
     let _ = write!(
         h,
         "</table><h2>Health, last {} h</h2><p>D1 errors {} · degraded responses {}</p>",
@@ -396,11 +399,23 @@ mod tests {
         assert!(html.contains(&cells("Verified hosts", "31", "7")));
         assert!(html.contains(&cells("Total", "9872", "48")));
         assert!(html.contains(&cells("D1 errors", "3", "3")));
-        assert!(html.contains("RAZA 2.7.10.0-abcdefg · G2"));
+        // A client's count stands in its network's column, under the total's.
+        let requests = html
+            .split("<table>")
+            .find(|t| t.contains(&cells("Total", "9872", "48")))
+            .expect("the requests table");
+        for label in ["RAZA 2.7.10.0-abcdefg", "Others"] {
+            let start = format!("<td>{label}</td><td class=\"n\">");
+            let (_, rest) = requests.split_once(&start).expect(label);
+            let (count, after) = rest.split_once("</td>").expect(label);
+            assert!(count.parse::<u64>().is_ok(), "{label}: {count}");
+            assert!(after.starts_with("<td></td></tr>"), "{label}: no G1 cell");
+        }
+        assert_eq!(html.matches("Others").count(), 1, "one G1 client only");
         // Far fewer requests than any listed G2 client, and still shown.
-        assert!(html.contains("WSHR 2.7.10.0-abcdefg · G1"));
-        assert!(html.contains("Others · G2"));
-        assert!(!html.contains("Others · G1"));
+        assert!(
+            requests.contains("<td>WSHR 2.7.10.0-abcdefg</td><td></td><td class=\"n\">8</td></tr>")
+        );
         assert!(html.contains("href=\"/stats?net=gnutella\""));
     }
 
