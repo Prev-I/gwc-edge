@@ -914,7 +914,7 @@ caches_row='<td>Known caches</td><td class="n">[0-9]+</td><td class="n">'
 page="$(landing_page)"
 grep -Fq '<h1>gwc-edge — Gnutella and Gnutella2 Web Cache</h1>' <<<"$page" || fail "landing with G1 on: $page"
 grep -Eq "${caches_row}[0-9]+</td>" <<<"$page" || fail "landing lacks a number for each network: $page"
-grep -Eq '<td>NIUM[^<]* · G1</td>' <<<"$page" || fail "landing lacks the G1 client: $page"
+grep -Eq '<td>NIUM[^<]*</td><td></td><td class="n">[0-9]+</td>' <<<"$page" || fail "landing lacks the G1 client: $page"
 landing_cache() { curl "${curl_opts[@]}" -o /dev/null -D - -H "Host: $canonical_host" "$base" | tr -d '\r' | grep -i '^X-GWC-Cache:'; }
 [[ "$(landing_cache)" == *hit ]] || fail "a complete landing page was not cached"
 curl -fsS "$g1_trigger" >/dev/null
