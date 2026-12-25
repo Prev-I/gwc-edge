@@ -75,6 +75,9 @@ reply. The check now takes three WireShare reasons in a 503 as the role
 ([protocol](../protocol.md#optional-gnutella-prototype-adr-0028)); every other
 reply still has to name it. The decision is unchanged.
 
+Note, 2026-12-25: the owner decided to release that change as v0.8.2 and start
+gate 4's week again from its deploy. The decision is unchanged.
+
 ## Isolation
 
 Give G1 its own D1 binding (`G1_DB`) with the same migrations. Use separate
