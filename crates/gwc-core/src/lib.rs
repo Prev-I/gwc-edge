@@ -31,6 +31,8 @@ pub mod verify;
 
 #[cfg(test)]
 mod shareaza_model;
+#[cfg(test)]
+mod wireshare_model;
 
 /// Product name advertised in `i|pong` and on `/healthz`.
 pub const PRODUCT: &str = "gwc-edge";

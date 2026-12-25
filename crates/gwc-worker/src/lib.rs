@@ -158,8 +158,13 @@ async fn dispatch(
                 probe,
             )
             .await;
+            let body = if probe.capital_codes {
+                gwc_core::response::capital_codes(a.body)
+            } else {
+                a.body
+            };
             Done {
-                resp: text(&a.body)?,
+                resp: text(&body)?,
                 kind: a.key.kind.as_str().to_owned(),
                 client: a.key.client.clone(),
                 version: a.key.version.clone(),

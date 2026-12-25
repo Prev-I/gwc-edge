@@ -641,8 +641,8 @@ export class Run {
     this.activity.push([start, Date.now()]);
     this.assertTail();
     if (line?.kind === "limited" || line?.outcome === "rate_limited") throw new Error(`the update was rate limited: a pacing bug, not a result (${label})`);
-    const ok = res.status === 200 && /^i\|update\|OK/m.test(res.body);
-    this.check(ok, `reply HTTP ${res.status}, ${ok ? "i|update|OK" : "unexpected body"}`);
+    const ok = res.status === 200 && /^I\|update\|OK\r?$/m.test(res.body);
+    this.check(ok, `reply HTTP ${res.status}, ${ok ? "I|update|OK" : "unexpected body"}`);
     if (!line) this.check(false, "no request line for this update in the tail within 45 s");
     else {
       this.check(count === 1, `exactly one request line matches this update (vendor, network, kind, nonce): ${count}`);

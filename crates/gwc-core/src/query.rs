@@ -84,6 +84,21 @@ impl Query {
         self
     }
 
+    /// Whether the reply's line codes are capitals (`response::capital_codes`).
+    ///
+    /// With G1 off, only an update on Gnutella gets them: `WireShare` would
+    /// ban this cache for good over a lowercase `i|update|OK`, and G1 may come back on.
+    /// A get stays in lowercase there, because `WireShare` also bans a cache
+    /// whose pong it can read and that does not list `gnutella`.
+    #[must_use]
+    pub fn capital_codes(&self) -> bool {
+        match &self.net {
+            Net::Gnutella => true,
+            Net::Gnutella2 => false,
+            Net::Other(name) => name == DEFAULT_NET && self.is_update(),
+        }
+    }
+
     /// Whether this is an update (hub registration and/or cache submission).
     #[must_use]
     pub fn is_update(&self) -> bool {

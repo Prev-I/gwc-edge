@@ -78,6 +78,16 @@ reply still has to name it. The decision is unchanged.
 Note, 2026-12-25: the owner decided to release that change as v0.8.2 and start
 gate 4's week again from its deploy. The decision is unchanged.
 
+Note, 2026-12-25: the line codes of G1 replies are now in capitals, as the GWC2
+specification writes them. WireShare reads nothing else, and it bans a cache
+for good when it sees no `OK` after an update. The two that registered in the
+soak are recorded once each, though a connected WireShare ultrapeer updates
+every hour. An update on `gnutella` gets the capitals with G1 off too, or a switch-off would cost the
+same bans. A G1 update that asks for a pong now gets one, and a G1 list leaves
+out cache URLs that some readers refuse. G2 replies are unchanged
+([protocol](../protocol.md#optional-gnutella-prototype-adr-0028)). The decision
+is unchanged.
+
 ## Isolation
 
 Give G1 its own D1 binding (`G1_DB`) with the same migrations. Use separate
